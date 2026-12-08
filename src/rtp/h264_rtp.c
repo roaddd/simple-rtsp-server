@@ -83,7 +83,6 @@ static int h264_send_rtp_packet(socket_t sd,
                                 RtpPacer *pacer)
 {
     int ret;
-    uint32_t packet_bytes = 0;
 
     /*
      * RTP 头字段在内存中保持主机字节序；真正发送前再转网络字节序。
@@ -92,11 +91,14 @@ static int h264_send_rtp_packet(socket_t sd,
     rtp_packet->rtpHeader.marker = marker ? 1 : 0;
     rtp_packet->rtpHeader.timestamp = rtp_timestamp;
     memcpy(rtp_packet->payload, payload, payload_size);
-    packet_bytes = RTP_HEADER_SIZE + payload_size;
+    /* 视频 RTP pacer 暂停使用；恢复时去掉此处及 H.265 发送点的 #if 0。 */
+#if 0
+    uint32_t packet_bytes = RTP_HEADER_SIZE + payload_size;
     if (tcp_header != NULL && sig_0 != -1)
         packet_bytes += (uint32_t)sizeof(struct rtp_tcp_header);
     /* RTP 包级 pacer 在真正写 socket 前等待，削平大帧 FU-A 分片突发。 */
     rtpPacerBeforeSend(pacer, packet_bytes);
+#endif
 
     if (tcp_header != NULL && sig_0 != -1) {
         /*
@@ -193,6 +195,16 @@ static int h264_send_nalu(socket_t sd,
      * 原 NALU 第 1 字节不进入 FU payload，而是拆成 FU indicator/header。
      * FU indicator 保留原 F/NRI，Type 改为 28(FU-A)。
      * FU header 保留原 Type，并按分片位置设置 S/E 位。
+     */
+    /* RFC 6184 FU-A payload 前两个字节：
+     *  bit  0   1 2   3 4 5 6 7
+     *      +---+-----+---------+
+     *  +0  | F | NRI | Type=28 |  FU indicator（继承原 NALU 的 F/NRI）
+     *      +---+-----+---------+
+     *  +1  | S | E |R| NAL type|  FU header（R=0，NAL type 来自原 NALU）
+     *      +---+---+-+---------+
+     *  +2  | 原 NALU 第 2 字节起的分片数据 ...
+     * 起始分片 S=1，末尾分片 E=1；原 NALU 头本身不作为数据发送。
      */
     fu_indicator = (uint8_t)((nalu[0] & 0xE0) | 28);
     fu_header_base = (uint8_t)(nalu[0] & 0x1F);

@@ -1,3 +1,9 @@
+/**
+ * @file common.c
+ * @brief RTSP 协议公共计算与 SDP 生成。
+ *
+ * 仅根据已注册轨道描述生成 SDP，不探测本地媒体文件。
+ */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -8,12 +14,6 @@
 #include <Windows.h>
 #endif
 
-#ifdef RTSP_FILE_SERVER
-#include <libavcodec/avcodec.h>
-#include <libavformat/avformat.h>
-#include <libavutil/log.h>
-#include <libavutil/time.h>
-#endif
 
 #include "common.h"
 #include "md5.h"
@@ -281,141 +281,21 @@ static int get_channel_config(int channels, int aactype){
     }
     return channels;
 }
-#ifdef RTSP_FILE_SERVER
-int checkMediaInfo(const char *filename, MediaInfo *info)
-{
-    AVFormatContext *format_ctx = NULL;
-    int ret;
-
-    if((ret = avformat_open_input(&format_ctx, filename, NULL, NULL)) < 0){
-        fprintf(stderr, "Could not open source file %s\n", filename);
-        return ret;
-    }
-    if((ret = avformat_find_stream_info(format_ctx, NULL)) < 0){
-        fprintf(stderr, "Could not find stream information\n");
-        avformat_close_input(&format_ctx);
-        return ret;
-    }
-
-    info->has_audio = 0;
-    info->has_video = 0;
-    info->is_video_h26x = 0;
-    info->is_audio_aac_pcma = 0;
-    info->audio_sample_rate = 0;
-    info->audio_channels = 0;
-    // info->vps = NULL;
-    // info->sps = NULL;
-    // info->pps = NULL;
-    // info->vps_size = 0;
-    // info->sps_size = 0;
-    // info->pps_size = 0;
-
-    for(unsigned int i = 0; i < format_ctx->nb_streams; i++){
-        AVStream *stream = format_ctx->streams[i];
-        AVCodecParameters *codecpar = stream->codecpar;
-
-        if(codecpar->codec_type == AVMEDIA_TYPE_VIDEO){
-            info->has_video = 1;
-            if(codecpar->codec_id == AV_CODEC_ID_H264 || codecpar->codec_id == AV_CODEC_ID_H265 || codecpar->codec_id == AV_CODEC_ID_HEVC){
-                info->is_video_h26x = 1;
-                if (codecpar->codec_id == AV_CODEC_ID_H264)
-                    info->video_type = VIDEO_H264;
-                else
-                    info->video_type = VIDEO_H265;
-            }
-        }
-        else if(codecpar->codec_type == AVMEDIA_TYPE_AUDIO){
-            info->has_audio = 1;
-            if(codecpar->codec_id == AV_CODEC_ID_AAC || codecpar->codec_id == AV_CODEC_ID_PCM_ALAW){
-                info->is_audio_aac_pcma = 1;
-                info->audio_sample_rate = codecpar->sample_rate;
-                info->audio_channels = codecpar->channels;
-                info->profile = codecpar->profile;
-                if(codecpar->codec_id == AV_CODEC_ID_AAC)
-                    info->audio_type = AUDIO_AAC;
-                else
-                    info->audio_type = AUDIO_PCMA;
-            }
-        }
-    }
-    avformat_close_input(&format_ctx);
-
-    return 0;
-}
-void freeMediaInfo(MediaInfo *info)
-{
-    // if (info->vps)
-    // {
-    //     free(info->vps);
-    // }
-    // if (info->sps)
-    // {
-    //     free(info->sps);
-    // }
-    // if (info->pps)
-    // {
-    //     free(info->pps);
-    // }
-    return;
-}
-int generateSDP(char *file, char *localIp, char *buffer, int buffer_len)
-{
-    memset(buffer, 0, buffer_len);
-    MediaInfo info;
-    if(checkMediaInfo(file, &info) != 0){
-        printf("server error\n");
-        freeMediaInfo(&info);
-        return -1;
-    }
-    if(info.has_video && !info.is_video_h26x){
-        printf("only support h264 h265\n");
-        freeMediaInfo(&info);
-        return -1;
-    }
-    if(info.has_audio && !info.is_audio_aac_pcma){
-        printf("only support aac pcma\n");
-        freeMediaInfo(&info);
-        return -1;
-    }
-    sprintf(buffer, "v=0\r\n"
-                    "o=- 9%ld 1 IN IP4 %s\r\n"
-                    "c=IN IP4 %s\r\n"
-                    "t=0 0\r\n"
-                    "a=control:*\r\n",
-            time(NULL), localIp, localIp);
-    if(info.has_video){
-        sprintf(buffer + strlen(buffer), "m=video 0 RTP/AVP %d\r\n"
-                                         "a=rtpmap:%d %s/90000\r\n"
-                                         //"a=fmtp:%d profile-level-id=42A01E; packetization-mode=1; sprop-parameter-sets=Z0IACpZTBYmI,aMljiA==\r\n"
-                                         "a=fmtp:%d packetization-mode=1\r\n"
-                                         "a=control:track0\r\n",
-                RTP_PAYLOAD_TYPE_H26X, RTP_PAYLOAD_TYPE_H26X, info.video_type == VIDEO_H264 ? "H264" : "H265", RTP_PAYLOAD_TYPE_H26X);
-    }
-    if(info.has_audio){
-        if (info.audio_type == AUDIO_AAC){
-            char config[10] = {0};
-            int index = get_sample_rate_index(info.audio_sample_rate, info.profile);
-            sprintf(config, "%02x%02x", (uint8_t)((get_audio_obj_type(info.profile)) << 3)|(index >> 1), (uint8_t)((index << 7)|(info.audio_channels << 3)));
-            sprintf(buffer + strlen(buffer), "m=audio 0 RTP/AVP %d\r\n"
-                                             "a=rtpmap:%d MPEG4-GENERIC/%u/%u\r\n"
-                                             "a=fmtp:%d streamtype=5;profile-level-id=1;mode=AAC-hbr;config=%04u;sizelength=13;indexlength=3;indexdeltalength=3\r\n"
-                                             "a=control:track1\r\n",
-                    RTP_PAYLOAD_TYPE_AAC, RTP_PAYLOAD_TYPE_AAC, info.audio_sample_rate, info.audio_channels, RTP_PAYLOAD_TYPE_AAC, atoi(config));
-        }
-        else{
-            sprintf(buffer + strlen(buffer), "m=audio 0 RTP/AVP %d\r\n"
-                                             "a=rtpmap:%d PCMA/%u/%u\r\n"
-                                             "a=control:track1\r\n",
-                    RTP_PAYLOAD_TYPE_PCMA, RTP_PAYLOAD_TYPE_PCMA, info.audio_sample_rate, info.audio_channels);
-        }
-    }
-    freeMediaInfo(&info);
-    return 0;
-}
-#endif
 int generateSDPExt(char *localIp, char *buffer, int buffer_len, int video_type, int audio_type, int sample_rate, int profile, int channels)
 {
     memset(buffer, 0, buffer_len);
+    /* SDP 是逐行文本格式（RFC 4566 / RFC 8866）：
+     *   v=0                         协议版本
+     *   o=<user> <session-id> <ver> IN IP4 <address>  会话发起者
+     *   c=IN IP4 <address>          连接地址
+     *   t=0 0                       会话时间（永久）
+     *   a=control:*                 整个 RTSP 会话的控制 URL
+     *   m=<media> 0 RTP/AVP <PT>    媒体描述及 RTP payload type
+     *   a=rtpmap:<PT> <codec>/<clock>[/channels]
+     *   a=fmtp:<PT> <codec parameters>
+     *   a=control:track0|track1    SETUP 所用的轨道 URL
+     * a=rtpmap/交织端口之外的媒体属性由后续分支按音视频分别填写。
+     */
     sprintf(buffer, "v=0\r\n"
                     "o=- 9%ld 1 IN IP4 %s\r\n"
                     "c=IN IP4 %s\r\n"
@@ -434,6 +314,10 @@ int generateSDPExt(char *localIp, char *buffer, int buffer_len, int video_type, 
         if (audio_type == AUDIO_AAC){
             char config[10] = {0};
             int index = get_sample_rate_index(sample_rate, profile);
+            /* SDP fmtp config 的 16 位 AudioSpecificConfig 布局见上方 generateSDP；
+             * byte 0 = AOT(5) | frequencyIndex 高 3 位，
+             * byte 1 = frequencyIndex 低 1 位 | channels(4) | 000。
+             */
             sprintf(config, "%02x%02x", (uint8_t)((get_audio_obj_type(profile)) << 3)|(index >> 1), (uint8_t)((index << 7)|(channels << 3)));
             sprintf(buffer + strlen(buffer), "m=audio 0 RTP/AVP %d\r\n"
                                              "a=rtpmap:%d MPEG4-GENERIC/%u/%u\r\n"
@@ -459,6 +343,16 @@ void adtsHeader(char *adts_header_buffer, int data_len, int aactype, int frequen
 
     int adts_len = data_len + 7;
 
+    /* AAC ADTS 固定 7 字节头（ISO/IEC 13818-7，无 CRC）：
+     *  byte 0  | syncword[11:4] = 0xff                              |
+     *  byte 1  | sync[3:0](4) | ID(1) | layer(2) | protection_absent(1) |
+     *  byte 2  | profile(2) | sampling_frequency_index(4) | private(1) | channel[2] |
+     *  byte 3  | channel[1:0](2) | original(1) | home(1) | copyright(2) | frame_length[12:11] |
+     *  byte 4  | frame_length[10:3]                                |
+     *  byte 5  | frame_length[2:0](3) | buffer_fullness[10:6](5)   |
+     *  byte 6  | buffer_fullness[5:0](6) | raw_blocks(2)           |
+     * frame_length 包含 7 字节 ADTS 头和 AAC 数据；此处 fullness=0x7ff、raw_blocks=0。
+     */
     adts_header_buffer[0] = 0xff;         //syncword:0xfff                          high 8bits
     adts_header_buffer[1] = 0xf0;         //syncword:0xfff                          low 4bits
     adts_header_buffer[1] |= (0 << 3);    //MPEG Version:0 for MPEG-4,1 for MPEG-2  1bit

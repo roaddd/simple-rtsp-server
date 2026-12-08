@@ -88,5 +88,9 @@ int delEvent(event_data_ptr_t *event_data);
 void retireEventData(event_data_ptr_t *event_data);
 void *startEventLoop(void *arg);
 void stopEventLoop();
+/* 外部删除流时，先取得派发锁，确保事件批次不再持有待释放客户端。 */
+void lockEventDispatch(void);
+/* 结束外部删除操作；必须由取得派发锁的同一线程调用。 */
+void unlockEventDispatch(void);
 
 #endif

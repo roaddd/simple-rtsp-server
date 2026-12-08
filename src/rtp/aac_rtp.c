@@ -47,6 +47,15 @@ int rtpSendAACFrame(socket_t fd, struct rtp_tcp_header *tcp_header, struct RtpPa
     rtp_packet->rtpHeader.timestamp = htonl(rtp_packet->rtpHeader.timestamp);
     rtp_packet->rtpHeader.ssrc = htonl(rtp_packet->rtpHeader.ssrc);
     rtp_packet->rtpHeader.marker = 1;
+    /* MPEG4-GENERIC AAC-hbr RTP payload（RFC 3640 3.2.1）：
+     *  bit  0                              15 | 16             28 | 29  31
+     *      +---------------------------------+-------------------+-------+
+     *  +0  | AU-headers-length = 16 (bits)   | AU-size = size(13)|idx=0  |
+     *      +---------------------------------+-------------------+-------+
+     *  +4  | AAC access unit 原始数据 ...
+     * AU-size 不含前面的 4 字节 AU header；idx 为 3-bit AU-Index。
+     * 这与 SDP 的 sizelength=13、indexlength=3 对应。
+     */
     rtp_packet->payload[0] = 0x00;
     rtp_packet->payload[1] = 0x10;
     rtp_packet->payload[2] = (size & 0x1FE0) >> 5; // high 8bits

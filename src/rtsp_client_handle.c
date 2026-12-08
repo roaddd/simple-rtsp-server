@@ -1,3 +1,9 @@
+/**
+ * @file rtsp_client_handle.c
+ * @brief 新客户端的 RTSP 握手处理。
+ *
+ * 处理轨道协商和 PLAY，成功后把连接移交事件循环；停止期间按短周期检查退出条件。
+ */
 #include "rtsp_client_handle.h"
 #define BUF_MAX_SIZE (4 * 1024)
 #define RTSP_DEBUG
@@ -82,11 +88,6 @@ static void close_pending_setup_sockets(socket_t *fds, size_t count)
  */
 void *doClientThd(void *arg)
 {
-#if defined(__linux__) || defined(__linux)
-    signal(SIGINT, sig_handler);
-    signal(SIGQUIT, sig_handler);
-    signal(SIGKILL, sig_handler);
-#endif
     struct thd_arg_st *arg_thd = (struct thd_arg_st *)arg;
     socket_t client_sock_fd = arg_thd->client_sock_fd;
     char *client_ip = arg_thd->client_ip;
@@ -133,6 +134,16 @@ void *doClientThd(void *arg)
     generateNonce(nonce, sizeof(nonce));
     generateSessionId(session_id, sizeof(session_id));
     while(1){
+        if (arg_thd->owner) {
+            if (rtspServerStopping()) goto out;
+            fd_set readable;
+            FD_ZERO(&readable);
+            FD_SET(client_sock_fd, &readable);
+            struct timeval timeout = {0, 50000};
+            int ready = select((int)client_sock_fd + 1, &readable, NULL, NULL, &timeout);
+            if (ready < 0) goto out;
+            if (ready == 0) continue;
+        }
         int recv_len = recvWithTimeout(client_sock_fd, recv_buf + pos, BUF_MAX_SIZE - pos, 0);
         if (recv_len <= 0)
             goto out;
@@ -205,6 +216,11 @@ void *doClientThd(void *arg)
                 goto need_more_data;
             }
 
+            /* Transport 请求文本对应 SETUP 响应中的同名字段：
+             *   TCP: RTP/AVP/TCP;unicast;interleaved=<RTP通道>-<RTCP通道>
+             *   UDP: RTP/AVP[/UDP];unicast;client_port=<RTP端口>-<RTCP端口>
+             * track0 使用视频一对，track1 使用音频一对。
+             */
             if(!strncmp(Transport, "RTP/AVP/TCP", strlen("RTP/AVP/TCP"))){
 
                 if(strcmp(track, "track0") == 0){
@@ -365,10 +381,11 @@ out:
 #endif
         sendWithTimeout(client_sock_fd, (const char*)send_buf, strlen(send_buf), 0);
     }
-    closeSocket(client_sock_fd);
-    free(arg);
+    if (arg_thd->finish) arg_thd->finish(arg_thd, 0);
+    else { closeSocket(client_sock_fd); free(arg); }
     return NULL;
 over:
-    free(arg);
+    if (arg_thd->finish) arg_thd->finish(arg_thd, 1);
+    else free(arg);
     return NULL;
 }

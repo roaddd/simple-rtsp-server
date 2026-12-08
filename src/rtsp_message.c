@@ -56,6 +56,14 @@ int parseRtspRequest(const char *buffer, int len, struct rtsp_request_message_st
     char line[1024] = {0};
     int buf_ptr_len = len;
     int ret = 0;
+    /* RTSP/1.0 请求是文本协议（RFC 2326 6）：
+     *   METHOD SP rtsp://host/path RTSP/1.0 CRLF  <- request line
+     *   Header-Name: value CRLF                 <- 可重复的头字段
+     *   ...
+     *   CRLF                                    <- 头部结束
+     *   [body，长度由 Content-Length 指定]
+     * 下方第一轮查找请求行，第二轮提取冒号分隔的头字段。
+     */
     while(buf_ptr_len > 0){ // Skip the previous message 
         buf_ptr = getLineFromBuf(buf_ptr, buf_ptr_len, line);
         buf_ptr_len -= strlen(line);
@@ -143,6 +151,11 @@ int handleCmd_DESCRIBE(char *result, int cseq, char *url, char *sdp)
 }
 int handleCmd_SETUP_TCP(char *result, int cseq, char *localIp, char *clientIp, int sig_0, int sig_1, char *session)
 {
+    /* SETUP Transport 响应字段（RFC 2326 12.39）：
+     *   Transport: RTP/AVP/TCP;unicast;destination=<client>;
+     *              source=<server>;interleaved=<RTP channel>-<RTCP channel>
+     * 同一 TCP 连接里的每个 $ 交织帧通过 channel 对应到 RTP/RTCP。
+     */
     sprintf(result, "RTSP/1.0 200 OK\r\n"
                     "CSeq: %d\r\n"
                     "Transport: RTP/AVP/TCP;unicast;destination=%s;source=%s;interleaved=%d-%d\r\n"
@@ -159,6 +172,11 @@ int handleCmd_SETUP_TCP(char *result, int cseq, char *localIp, char *clientIp, i
 }
 int handleCmd_SETUP_UDP(char *result, int cseq, int clientRtpPort, int clientRtcpPort, int serverRtpPort, int serverRtcpPort, char *session)
 {
+    /* SETUP Transport 响应字段：
+     *   Transport: RTP/AVP;unicast;client_port=<RTP>-<RTCP>;
+     *              server_port=<RTP>-<RTCP>
+     * 每一对的前一个端口传 RTP，后一个端口传 RTCP。
+     */
     sprintf(result, "RTSP/1.0 200 OK\r\n"
                     "CSeq: %d\r\n"
                     "Transport: RTP/AVP;unicast;client_port=%d-%d;server_port=%d-%d\r\n"

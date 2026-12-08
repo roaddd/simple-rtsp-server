@@ -1,5 +1,11 @@
 /**
  * @file rtsp_server_api.h
+ * @brief 可嵌入应用的 RTSP 服务器公开接口。
+ *
+ * 上层提供完整编码帧并控制流生命周期；库负责协议协商、网络分发和内部线程回收。
+ */
+/**
+ * @file rtsp_server_api.h
  * @brief RTSP server 对外 C 接口。
  *
  * 上层通过本文件创建 RTSP session、添加音视频 track、发送编码帧，
@@ -116,17 +122,45 @@ typedef void (*RtspRtcpReportCallback)(const RtspRtcpReceiverReport *report, voi
 int rtspModuleInit(void);
 void rtspModuleDel(void);
 
-int rtspConfigSession(int file_reloop_flag, const char *mp4_file_path);
-
 /**
- * @description: 在“已经启动的 RTSP server”里注册一条流路径
+ * @description: 注册 RTSP 流路径，可在启动前注册；不进行任何文件系统查找。
+ * 路径必须为不带前导斜杠的非空 URL path，长度小于 100 字节，不能含空白、?、#。
+ * 重复路径返回 NULL。返回句柄由调用者独占，删除前必须停止该流的送帧。
  * @param {char*} session_name
  * @return {*}
  */
 void* rtspAddSession(const char* session_name);
 void rtspDelSession(void *context);
 
+/**
+ * @brief 后台服务器启动配置。
+ * @note 使用 RTSP_SERVER_CONFIG_INIT 初始化，预留字段保持为零。
+ * 字符串仅需在启动调用期间有效，库不会在返回后保留配置对象或字符串指针。
+ */
+typedef struct RtspServerConfig {
+    uint32_t struct_size;       /* 当前调用方的结构体字节数，用于校验及后续扩展兼容。 */
+    const char *server_ip;      /* IPv4 监听地址；默认 0.0.0.0。 */
+    int server_port;           /* 监听端口，范围 1～65535；默认 8554。 */
+    int auth_enable;           /* 1 表示启用鉴权，0 表示关闭；默认关闭。 */
+    const char *user;          /* 鉴权用户名，必须非空指针；当前最多 29 字节。 */
+    const char *password;      /* 鉴权密码，必须非空指针；当前最多 29 字节。 */
+    uint32_t reserved[8];      /* 预留扩展空间，调用方必须清零，当前版本不读取。 */
+} RtspServerConfig;
+
+/* 统一设置结构体大小、监听默认值及全零预留字段，适用于 C 和 C++。 */
+#define RTSP_SERVER_CONFIG_INIT \
+    { (uint32_t)sizeof(RtspServerConfig), "0.0.0.0", 8554, 0, "", "", {0} }
+
 int rtspStartServer(int auth, const char *server_ip, int server_port, const char *user, const char *password);
+/**
+ * @brief 启动库托管的后台服务器，绑定、监听和线程创建全部成功才返回 0。
+ * @note 调用方串行控制生命周期；停止会等待接入、握手及事件线程退出，之后不再触发回调。
+ * 删除流或销毁模块之前须停止相应送帧线程；禁止在库回调中停止服务或销毁对象。
+ * 启动失败返回负值且允许重试；重复启动一个运行中的服务返回负值。
+ * @param config 启动配置，不得为空；struct_size 至少为本版本结构体大小。
+ * 大于本版本的结构体允许传入，当前版本只读取已定义字段。
+ */
+int rtspStartServerAsync(const RtspServerConfig *config);
 void rtspStopServer(void);
 /* 注册 RTCP RR 反馈回调；传 NULL 可取消注册。 */
 void rtspSetRtcpReportCallback(RtspRtcpReportCallback callback, void *userdata);

@@ -1,3 +1,9 @@
+/**
+ * @file rtcp_feedback.c
+ * @brief RTCP 接收反馈解析与上报。
+ *
+ * 按音视频 SSRC 归属统计，并使用注册的流路径标识反馈来源。
+ */
 #include "session.h"
 #include "rtcp_feedback.h"
 #include "logger.h"
@@ -97,21 +103,64 @@ static void updateRtcpReceiverReport(struct clientinfo_st *clientinfo, struct Rt
     if(packet_len < 8){
         return;
     }
+    // 一条 RR packet 可能包含多个 report block；packet 级计数和接收时间先记录在入口上下文中。
     ctx->rr_count++;
     ctx->last_rx_time_ms = getTimeMs();
+    /*
+     * RTCP Receiver Report 固定头（RFC 3550 6.4.2）：
+     *
+     *  0                   1                   2                   3
+     *  0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1
+     * +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+     * |V=2|P|    RC   |   PT=201 (RR) |             length            |
+     * +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+     * |                     SSRC of packet sender                     |
+     * +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+     * |                         report block(s)                       |
+     * +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+     *
+     * 前 8 字节是公共 RTCP 头和 RR 发送方 SSRC，RC 表示后续 report block 数量。
+     */
     p = packet + 8;
+    // 每个 report block 固定为 24 字节，同时受头部 report_count 和实际包长双重约束。
     for(i = 0; i < report_count && (p + 24) <= (packet + packet_len); i++){
         target_ctx = ctx;
+        // report block 的 source_ssrc 表示被统计的 RTP 源，而不是发送该 RR 的接收端 SSRC。
         source_ssrc = readBe32(p);
         arrival_ntp_middle = ntpMiddle32(getNtpTimestamp64());
         lsr = 0;
         dlsr = 0;
         lsr_dlsr = 0;
         rtt_ntp = 0;
+        // 以 reportee SSRC 与本端音视频 RTP SSRC 匹配，修正 socket/channel 初步分流的结果。
         target_ctx = selectRtcpRxContextBySsrc(clientinfo, source_ssrc, target_ctx);
         if (target_ctx != ctx) {
+            // block 被重新归类时，对真正的媒体上下文补记本次 RR。
             target_ctx->rr_count++;
         }
+        /*
+         * 单个 reception report block 固定为 24 字节（RFC 3550 6.4.1）：
+         *
+         *  0                   1                   2                   3
+         *  0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1
+         * +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+         * |                 SSRC_1 (被报告的 RTP 源)                    | +0
+         * +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+         * | fraction lost |       cumulative packets lost (24 bit)       | +4
+         * +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+         * |           extended highest sequence number received          | +8
+         * +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+         * |                      interarrival jitter                      | +12
+         * +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+         * |                         last SR (LSR)                         | +16
+         * +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+         * |                   delay since last SR (DLSR)                  | +20
+         * +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+         *
+         * fraction lost 为最近统计周期的丢包比例；cumulative lost 是有符号
+         * 24-bit 累计丢包数；highest sequence 包含序列号回绕次数；jitter 的
+         * 单位是对应媒体的 RTP timestamp tick；LSR/DLSR 用于估算 RTT。
+         */
         target_ctx->last_reportee_ssrc = source_ssrc;
         target_ctx->fraction_lost = p[4];
         target_ctx->cumulative_lost = readSigned24(p + 5);
@@ -125,10 +174,12 @@ static void updateRtcpReceiverReport(struct clientinfo_st *clientinfo, struct Rt
         if(lsr != 0 && dlsr != 0){
             lsr_dlsr = (uint64_t)lsr + (uint64_t)dlsr;
             if((uint64_t)arrival_ntp_middle > lsr_dlsr){
+                // A、LSR、DLSR 都采用 NTP 16.16 格式，作差后再换算成毫秒。
                 rtt_ntp = arrival_ntp_middle - (uint32_t)lsr_dlsr;
                 target_ctx->rtt_ms = ntpDiffToMs(rtt_ntp);
             }
         }
+        // 若发生 SSRC 重分类，仍沿用本次 RR packet 的实际接收时间。
         target_ctx->last_rx_time_ms = ctx->last_rx_time_ms;
         /* 每个 Receiver Report block 都打印，方便按 client 观察 QoS 指标。 */
         LOG_INFO("[RTCP_RR] client=%s media=%s reportee_ssrc=%u fraction_lost=%u cumulative_lost=%d highest_seq=%u jitter=%u lsr=%u dlsr=%u rtt_ms=%u rr_count=%llu",
@@ -144,8 +195,9 @@ static void updateRtcpReceiverReport(struct clientinfo_st *clientinfo, struct Rt
                  target_ctx->rtt_ms,
                  (unsigned long long)target_ctx->rr_count);
         if(g_rtcp_report_callback != NULL){
+            // 将内部统计转换为稳定的对外结构，并按实际归类结果设置音视频标志。
             memset(&report, 0, sizeof(report));
-            report.session_name = clientinfo->session ? clientinfo->session->filename : NULL;
+            report.session_name = clientinfo->session ? clientinfo->session->stream_path : NULL;
             report.client_ip = clientinfo->client_ip;
             report.is_audio = (target_ctx == &clientinfo->rtcp_rx_audio) ? 1 : 0;
             report.fraction_lost = target_ctx->fraction_lost;
@@ -155,6 +207,7 @@ static void updateRtcpReceiverReport(struct clientinfo_st *clientinfo, struct Rt
             report.rr_count = target_ctx->rr_count;
             g_rtcp_report_callback(&report, g_rtcp_report_userdata);
         }
+        // 移到下一个 Receiver Report block。
         p += 24;
     }
 }
@@ -177,6 +230,14 @@ static void rtcpHandlePacket(struct clientinfo_st *clientinfo, struct RtcpReceiv
     ctx->packet_count++;
     ctx->last_rx_time_ms = getTimeMs();
     while(remain >= 4){
+        /* compound RTCP 中每个子包都从公共头开始（RFC 3550 6.1）：
+         *  bit  0 1 2 3 4 5 6 7 | 8             15 | 16             31
+         *      +---------------+-----------------+-------------------+
+         *      |V=2|P| RC/count | PT (200..203)   | length (16 bit)   |
+         *      +---------------+-----------------+-------------------+
+         * RC 对 SR/RR 是 report block 数；length 是本子包 32-bit word
+         * 总数减 1，所以下面先加 1 再乘 4。
+         */
         version = (p[0] >> 6) & 0x03;
         report_count = p[0] & 0x1F;
         packet_type = p[1];

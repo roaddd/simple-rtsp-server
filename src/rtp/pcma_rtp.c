@@ -34,6 +34,10 @@ int rtpSendPCMAFrame(socket_t fd, struct rtp_tcp_header *tcp_header, struct RtpP
     rtp_packet->rtpHeader.timestamp = htonl(rtp_packet->rtpHeader.timestamp);
     rtp_packet->rtpHeader.ssrc = htonl(rtp_packet->rtpHeader.ssrc);
     rtp_packet->rtpHeader.marker = 1;
+    /* PCMA RTP payload（RFC 3551 4.5.14）：RTP 固定头后直接是
+     * 8-bit G.711 A-law 样本序列，无额外 AU header 或长度字段。
+     *      | RTP header (12 B) | A-law sample 0 | sample 1 | ... |
+     */
     memcpy(rtp_packet->payload, data, size);
     if(tcp_header != NULL && sig != -1){ // tcp
         ret = sendWithTimeout(fd, (const char*)rtp_packet, RTP_HEADER_SIZE + size, 0);

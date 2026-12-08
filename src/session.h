@@ -1,3 +1,9 @@
+/**
+ * @file session.h
+ * @brief RTSP 媒体流和客户端会话内部模型。
+ *
+ * rtsp_stream 表示被发布的流，clientinfo_st 表示观看端；两者不包含文件回放状态。
+ */
 #ifndef _SESSION_H_
 #define _SESSION_H_
 #include <stdio.h>
@@ -9,16 +15,13 @@
 #include "common.h"
 #include "rtp.h"
 #include "socket_io.h"
-#include "media.h"
 #include "rtsp_message.h"
 #include "io_event.h"
 #include "mthread.h"
 
 #define CLIENTMAX           512
-#define FILEMAX             512
+#define STREAM_MAX             512
 #define VIDEO_DATA_MAX_SIZE 2 * 1024 * 1024
-#define RING_BUFFER_MAX     32
-// #define SEND_DATA_EVENT // If using event to send audio and video, the memory grows rapidly and needs to be fixed
 
 /**
  * 当前每调一次 sessionSendVideoFrame()，rtsp-server 就直接对每个正在 PLAY 的 client 发送 RTP
@@ -89,13 +92,6 @@ typedef struct {
     RtspVideoPacerClientStats clients[RTSP_VIDEO_PACER_STATS_MAX_CLIENTS];
 } RtspVideoPacerStats;
 #endif
-struct MediaPacket_st
-{
-    char data[2 * 1024 * 1024];
-    int64_t size;
-    int type; // MEDIA_e
-    uint64_t pts_us;
-};
 
 #ifndef RTSP_MEDIA_FRAME_DEFINED
 #define RTSP_MEDIA_FRAME_DEFINED
@@ -162,9 +158,9 @@ struct clientinfo_st
 
     void (*send_call_back)(void *arg); // Audio and video processing callback function
     int events;                        // EPOLLIN, EPLLOUT, EPOLLERR ,EPOLLRDHUP
-    struct session_st *session;        // Point to session structure
+    struct rtsp_stream *session;        // Point to session structure
 
-    struct RtpPacket *rtp_packet;   // video 
+    struct RtpPacket *rtp_packet;   // video
     struct RtpPacket *rtp_packet_1; // audio
     struct rtp_tcp_header *tcp_header;
     RtpPacer video_pacer;              /* 视频 RTP 包级 pacer，每个客户端独立维护发送节奏。 */
@@ -173,39 +169,22 @@ struct clientinfo_st
     struct RtcpReceiverContext rtcp_rx_video; // 视频 RTCP 接收统计
     struct RtcpReceiverContext rtcp_rx_audio; // 音频 RTCP 接收统计
 
-    // Circular buffer queue
-    // video
-    mthread_mutex_t mut_list;
-    struct MediaPacket_st *packet_list;
-    int packet_list_size; // Circular buffer queue size
-    int pos_list;         // The next location to send data
-    int packet_num;       // Number of data packets in the circular buffer queue
-    int pos_last_packet;  // The available tail positions for the circular buffer queue
-
-    // audio
-    struct MediaPacket_st *packet_list_1;
-    int packet_list_size_1;
-    int pos_list_1;
-    int packet_num_1;
-    int pos_last_packet_1;
-
     // RTCP, RTSP MESSAGE(heartbeat or TEARDOWN)
     char buffer[1024];
     int len;
     int pos;
 };
 /*rtsp session*/
-struct session_st
+struct rtsp_stream
 {
-    void *media;
-    char *filename;
+    /* 显式注册的 RTSP URL 路径，不具有文件系统含义。 */
+    char *stream_path;
     mthread_mutex_t mut;
     struct clientinfo_st clientinfo[CLIENTMAX]; // Client connection queue for session
     int count;
     int pos;
 
     // Custom session
-    int is_custom;
     enum VIDEO_e video_type;
     enum AUDIO_e audio_type;
     int profile;
@@ -214,24 +193,13 @@ struct session_st
     RtspVideoPacerMode video_pacer_mode; /* 当前 session 是否启用视频 RTP 包级 pacer。 */
     int video_pacing_rate_bps;         /* 当前 session 的视频 RTP pacing 目标码率，单位 bit/s。 */
 };
-#ifdef RTSP_FILE_SERVER
-/**
- * File playback configuration
- * @param[in] file_reloop_flag  Does the file loop back? 0:not 1: is
- * @param[in]  mp4_file_path    The folder path where the file is located, if NULL default:./mp4path
- * @return 0:ok <0:error
- */
-int configSession(int file_reloop_flag, const char *mp4_file_path);
-#endif
-/**
- * Linux signal processing callback function
- */
-void sig_handler(int s);
 /**
  * initialization, must be called at the beginning of the program
  * @return 0:ok <0:error
  */
 int moduleInit();
+int startSessionIo(void);
+void stopSessionIo(void);
 /**
  * destroy, it can be called or not called. If called, it must be called at the end of the program
  */
@@ -240,41 +208,22 @@ void moduleDel();
  * Initialize the client and set default information
  * @return 0:ok <0:error
  */
-int initClient(struct session_st *session, struct clientinfo_st *clientinfo);
+int initClient(struct rtsp_stream *session, struct clientinfo_st *clientinfo);
 /**
  * Clear client connection
  * @return 0:ok <0:error
  */
 int clearClient(struct clientinfo_st *clientinfo);
 
-void pushFrameToList1(struct clientinfo_st *clientinfo, char *ptr, int ptr_len, int type, uint64_t pts_us);
-void pushFrameToList2(struct clientinfo_st *clientinfo, char *ptr, int ptr_len, int type, uint64_t pts_us);
-
-struct MediaPacket_st getFrameFromList1(struct clientinfo_st *clientinfo);
-struct MediaPacket_st getFrameFromList2(struct clientinfo_st *clientinfo);
 
 /**
  * Create client RTP connection
  * @return 0:ok <0:error
  */
-int createClient(struct clientinfo_st *clientinfo, 
+int createClient(struct clientinfo_st *clientinfo,
     socket_t client_sock_fd, int sig_0, int sig_1, int sig_2, int sig_3, int ture_of_tcp, /*tcp*/
     socket_t server_rtp_fd, socket_t server_rtcp_fd, socket_t server_rtp_fd_1, socket_t server_rtcp_fd_1, char *client_ip, int client_rtp_port, int client_rtcp_port, int client_rtp_port_1, int client_rtcp_port_1 /*udp*/
     );
-#ifdef RTSP_FILE_SERVER
-/**
- * add file session
- * @return 0:ok <0:error
- */
-int addFileSession(char *path_filename, 
-                socket_t client_sock_fd, int sig_0, int sig_1, int sig_2, int sig_3, int ture_of_tcp, /*tcp*/
-                socket_t server_rtp_fd, socket_t server_rtcp_fd, socket_t server_rtp_fd_1, socket_t server_rtcp_fd_1, char *client_ip, int client_rtp_port, int client_rtcp_port, int client_rtp_port_1, int client_rtcp_port_1 /*udp*/
-                );
-/**
- * delete file session
- */
-void delFileSession(struct session_st *session);
-#endif
 /**
  * add custom session(live)
  * @return context
@@ -315,12 +264,14 @@ int sendVideoFrame(void *context, const RtspMediaFrame *frame);
  */
 int sendAudioFrame(void *context, const RtspMediaFrame *frame);
 
-int getSessionAudioType(struct session_st *session);
-int getSessionAudioInfo(struct session_st *session, int *sample_rate, int *channels, int *profile);
-int getSessionVideoType(struct session_st *session);
+int getSessionAudioType(struct rtsp_stream *session);
+int getSessionAudioInfo(struct rtsp_stream *session, int *sample_rate, int *channels, int *profile);
+int getSessionVideoType(struct rtsp_stream *session);
 /**
- * Does the session exist
- * @return 1:exit 0:not exit
+ * Check whether the stream named by the RTSP URL path exists.
+ * Only registered stream paths are accepted; no filesystem lookup occurs.
+ * @param suffix URL path after the host's first '/', without the leading '/'.
+ * @return 1 if found, 0 otherwise.
  */
 int sessionIsExist(char* suffix);
 /**
@@ -333,7 +284,7 @@ int sessionGenerateSDP(char *suffix, char *localIp, char *buffer, int buffer_len
  * add client
  * @return 0:ok <0:error
  */
-int addClient(char* suffix, 
+int addClient(char* suffix,
             socket_t client_sock_fd, int sig_0, int sig_1, int sig_2, int sig_3, int ture_of_tcp, /*tcp*/
             char *client_ip, int client_rtp_port, int client_rtcp_port, int client_rtp_port_1, int client_rtcp_port_1, /*client udp info*/
             socket_t server_udp_socket_rtp, socket_t server_udp_socket_rtcp, socket_t server_udp_socket_rtp_1, socket_t server_udp_socket_rtcp_1 /*udp socket*/

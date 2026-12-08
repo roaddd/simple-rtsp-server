@@ -1,4 +1,13 @@
+/**
+ * @file socket_io.c
+ * @brief 跨平台套接字操作。
+ *
+ * 已接管客户端的 TCP 写入进入队列；握手写入具有完整写入语义和有限等待时间。
+ */
 #include "socket_io.h"
+#include "socket_outbox.h"
+#include <time.h>
+#include <stdint.h>
 int socketInit(){
 #if defined(__linux__) || defined(__linux)
     return 0;
@@ -35,10 +44,15 @@ socket_t createUdpSocket()
     setsockopt(sockfd, SOL_SOCKET, SO_REUSEADDR, (const char *)&on, sizeof(on));
     return sockfd;
 }
+/**
+ * @brief 释放套接字及其待发送数据。
+ * @note 必须先从发送队列注册表移除，再关闭底层描述符，避免描述符复用引发数据串流。
+ */
 int closeSocket(socket_t sockfd){
     if((sockfd == INVALID_SOCKET) || (sockfd < 0)){
         return -1;
     }
+    socketOutboxRemove(sockfd);
 #if defined(__linux__) || defined(__linux)
     return close(sockfd);
 #elif defined(_WIN32) || defined(_WIN64)
@@ -219,31 +233,61 @@ int recvWithTimeout(socket_t sockfd, char *buffer, size_t len, int timeout/*ms*/
         return recv(sockfd, buffer, len, 0);
     }
 }
-int sendWithTimeout(socket_t sockfd, const char *buffer, size_t len, int timeout/*ms*/){
-    fd_set write_fds;
-    struct timeval timeout_convert;
-    int ret;
-    if(timeout == 0){
-        return send(sockfd, buffer, len, 0);
+/**
+ * @brief 读取不受系统校时影响的毫秒时钟。
+ * @note 仅用于计算握手发送的绝对截止时间。
+ */
+static uint64_t monotonicMs(void) {
+#ifdef _WIN32
+    LARGE_INTEGER counter, frequency;
+    QueryPerformanceCounter(&counter);
+    QueryPerformanceFrequency(&frequency);
+    return (uint64_t)(counter.QuadPart / frequency.QuadPart) * 1000 +
+           (uint64_t)(counter.QuadPart % frequency.QuadPart) * 1000 / frequency.QuadPart;
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+#endif
+}
+/**
+ * @brief 完整发送握手字节或排队已接管连接的字节。
+ * @note 队列路径不等待网络；握手路径处理短写和暂不可写，所有重试共用同一截止时间，默认最多等待 250 毫秒。
+ */
+int sendWithTimeout(socket_t fd, const char *buffer, size_t len, int timeout) {
+    int handled;
+    int queued = socketOutboxSend(fd, buffer, len, &handled);
+    if (handled) return queued;
+    /* 握手连接使用非阻塞套接字；发送覆盖短写重试，并共用有限的绝对截止时间。
+     * 单次写入屏蔽 SIGPIPE，不修改宿主进程的信号处理。 */
+    uint64_t deadline = monotonicMs() + (timeout > 0 ? timeout : 250);
+    size_t offset = 0;
+    while (offset < len) {
+        uint64_t now = monotonicMs();
+        if (now >= deadline) return -1;
+        uint64_t remaining = deadline - now;
+        fd_set writable;
+        FD_ZERO(&writable); FD_SET(fd, &writable);
+        struct timeval wait = {(long)(remaining / 1000), (long)(remaining % 1000) * 1000};
+        if (select((int)fd + 1, NULL, &writable, NULL, &wait) <= 0) return -1;
+#ifdef MSG_NOSIGNAL
+        int count = send(fd, buffer + offset, len - offset, MSG_NOSIGNAL | MSG_DONTWAIT);
+#else
+        int count = send(fd, buffer + offset, (int)(len - offset), 0);
+#endif
+        if (count < 0) {
+#ifdef _WIN32
+            int error = WSAGetLastError();
+            if (error == WSAEWOULDBLOCK || error == WSAEINTR) continue;
+#else
+            if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) continue;
+#endif
+            return -1;
+        }
+        if (!count) return -1;
+        offset += count;
     }
-
-    timeout_convert.tv_sec = timeout / 1000;
-    timeout_convert.tv_usec = (timeout % 1000) * 1000;
-
-    FD_ZERO(&write_fds);
-    FD_SET(sockfd, &write_fds);
-
-    ret = select(sockfd + 1, NULL, &write_fds, NULL, &timeout_convert);
-    if(ret < 0){
-        printf("select err: %d\n", ret);
-        return -1;
-    }
-    else if(ret == 0){
-        return 0;
-    }
-    else{
-        return send(sockfd, buffer, len, 0);
-    }
+    return (int)offset;
 }
 int sendUDP(socket_t sockfd, const char *message, size_t length, const char *ip, int port, int timeout/*ms*/){
     struct sockaddr_in dest_addr;

@@ -1,56 +1,46 @@
 # simple-rtsp-server
-* RTSP1.0
-* H264/H265/AAC/PCMA(G711A)
-* rtp over udp、rtp over tcp, 支持鉴权
-* Windows/Linux
-* epoll/select
-* 文件回放功能：把视频文件(MP4、MKV)放到指定文件夹下面，客户端通过"rtsp://ip:port/文件名"即可拉流, 注意视频不要包含B帧
-* 添加自定义rtsp会话和音视频源
-* 设备直播功能：采集摄像头和麦克风进行rtsp直播(rtsp_server_live_device.c)，使用ffmpeg实现(Windwos: dshow Linux: v4l2 + alsa)
-* MD5: https://github.com/talent518/md5
-* rtsp client: https://github.com/BreakingY/simple-rtsp-client
-* Linux环境搭建：https://sunkx.blog.csdn.net/article/details/139490411
-* Windows环境搭建：https://sunkx.blog.csdn.net/article/details/146064215
-  
-# 文件回放功能和设备直播依赖ffmpeg
-* ffmpeg版本 == 4.x，测试版本为4.0.5和4.4.5
-* 文件回放功能和设备直播是可以配置的
-  * -DRTSP_FILE_SERVER=ON 开启文件回放功能
-  * -DDEVICE_LIVE=ON 开启设备直播功能(rtsp_server_live_device.c)
-* 如果RTSP_FILE_SERVER和DEVICE_LIVE都设为OFF，项目将不再依赖ffmpeg
 
-# 编译
-1. Linux
-   * mkdir build
-   * cd build
-   * cmake -DRTSP_FILE_SERVER=ON -DDEVICE_LIVE=ON ..
-   * make -j
-2. Windows(MinGW + cmake)
-   * mkdir build
-   * cd build
-   * cmake -G "MinGW Makefiles" -DRTSP_FILE_SERVER=ON -DDEVICE_LIVE=ON .. 
-   * mingw32-make
+可嵌入应用的 RTSP 1.0 服务器，支持 H.264/H.265、AAC/PCMA、TCP/UDP、鉴权、
+RTCP 反馈，以及 Windows/select 和 Linux/epoll。
 
-# 测试
-1. 文件回放
-* ./rtsp_server_file auth(鉴权 0-not authentication; 1-authentication) loop(文件回放循环控制 0-not loop 1-loop) dir_path(指定文件夹路径 default:../mp4path)
-* 把要回放的MP4/MKV文件放到dir_path中即可，项目自带了四个测试文件(MP4/MKV)
-* eg: ./rtsp_server_file 1 1 ../mp4path/
-* rtsp://admin:123456@ip:8554/文件名字
-2. 自定义会话、媒体源(视频)
-* ./rtsp_server_live auth(鉴权 0-not authentication; 1-authentication) file_path(h264: ../mp4path/test.h264)
-* eg: ./rtsp_server_live 1 ../mp4path/test.h264
-* rtsp://admin:123456@ip:8554/live
-3. 自定义会话、媒体源(音频 + 视频，仅测试，未进行音视频同步)
-* ./rtsp_server_live_av auth(鉴权 0-not authentication; 1-authentication) file_path(h264: ../mp4path/test.h264) file_path(aac: ../mp4path/test.aac)
-* eg: ./rtsp_server_live_av 1 ../mp4path/test.h264 ../mp4path/test.aac
-* rtsp://admin:123456@ip:8554/live
-4. 摄像头、麦克风直播
-* ./rtsp_server_live_device auth(鉴权 0-not authentication; 1-authentication)
-* eg: ./rtsp_server_live_device 1
-* rtsp://admin:123456@ip:8554/live
+核心只管理服务器、已注册媒体流和客户端会话。`live_main`、`camera/sub` 等 URL
+路径是流标识，不是文件名；没有媒体目录、文件查找或循环回放。
+采集、编码、读取文件均由上层媒体生产者负责。
 
-<img width="960" alt="ba2301fb0825b0bab489b9f474fc9cb" src="https://github.com/BreakingY/simple-rtsp-server/assets/99859929/24308b63-235a-4a75-adc7-67c43bde51dd">
+```sh
+cmake -S . -B build/native -DCMAKE_BUILD_TYPE=Release \
+  -DRTSP_LOGGER_LIBRARY=/绝对路径/liblogger.a
+cmake --build build/native -j
+```
 
-# 技术交流
-* kxsun617@163.com
+Windows 增加 `-G "MinGW Makefiles"`，并使用匹配编译器及头文件的 logger 库。
+只有可选的 `DEVICE_LIVE=ON` 设备采集示例需要 FFmpeg，核心不依赖 FFmpeg。
+
+默认示例由应用读取原始码流，再发布到 `/live`：
+
+```sh
+./rtsp_server_live 0 ./mp4path/test.h264
+./rtsp_server_live_av 0 ./mp4path/test.h264 ./mp4path/test.aac
+```
+
+`rtspStartServerAsync()` 在监听成功后返回，线程由库管理；`rtspStopServer()` 等待
+工作线程退出并清理客户端。每个 TCP 客户端有独立、有上限的非阻塞发送队列，
+积压超限只断开该客户端。
+
+后台启动使用配置结构体，初始化宏会设置结构体大小、默认值并清零预留字段：
+
+```c
+RtspServerConfig config = RTSP_SERVER_CONFIG_INIT;
+config.server_ip = "0.0.0.0";
+config.server_port = 8554;
+config.auth_enable = 0;
+int result = rtspStartServerAsync(&config);
+```
+
+启用鉴权时设置 `user`、`password`。`reserved[8]` 保持为零；配置和字符串在调用
+返回后即可释放。此前使用后台接口的调用方需要更新调用方式并重新编译。
+
+文件回放选项、`rtspConfigSession` 和文件服务器程序已删除。升级时需重新编译库。
+当前仍为进程内单服务器，公开接口中的 session 是历史命名，实际代表注册的媒体流。
+
+详细约定见 [组件契约](docs/component_contract.md)，测试见 [gtest 说明](test/README.md)。

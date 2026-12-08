@@ -1,10 +1,15 @@
+/**
+ * @file common.h
+ * @brief RTSP/RTP 公共类型及协议辅助接口。
+ *
+ * 核心类型不包含文件路径、解复用器或文件回放配置。
+ */
 #ifndef _COMMON_H_
 #define _COMMON_H_
 
 #include "rtsp_server_api.h"
 #include <stdint.h>
 #include <string.h>
-// #define RTSP_FILE_SERVER
 #define RTP_VESION              2
 
 #define RTP_PAYLOAD_TYPE_H26X   96
@@ -59,30 +64,20 @@ struct RtpPacket
     uint8_t payload[0];
 };
 
+/* RTSP interleaved 二进制帧（RFC 2326 10.12）：
+ *  bit  0               8              16                              32
+ *      +---------------+---------------+-------------------------------+
+ *      | '$' (0x24)    | channel (8)   | payload length (16, 网络序)   |
+ *      +---------------+---------------+-------------------------------+
+ *      | RTP 或 RTCP packet，长度由 payload length 指定               ...
+ * SETUP 的 interleaved=RTP通道-RTCP通道 决定 channel 的媒体和包类型。
+ */
 struct rtp_tcp_header
 {
     uint8_t magic;   // $
     uint8_t channel; // 0-1
     uint16_t rtp_len16;
 };
-typedef struct
-{
-    int has_audio;
-    int has_video;
-    int is_video_h26x;
-    enum VIDEO_e video_type;
-    enum AUDIO_e audio_type;
-    int is_audio_aac_pcma;
-    int audio_sample_rate;
-    int audio_channels;
-    int profile;
-    // uint8_t *vps;
-    // int vps_size;
-    // uint8_t *sps;
-    // int sps_size;
-    // uint8_t *pps;
-    // int pps_size;
-} MediaInfo;
 typedef struct {
     char *username;
     char *realm;
@@ -102,11 +97,6 @@ void generateNonce(char *nonce, int length);
 void generateSessionId(char *session_id, size_t size);
 int authorizationVerify(char *username, char *password, char *realm, char *nonce, char *uri, char * method, char *response);
 
-#ifdef RTSP_FILE_SERVER
-int checkMediaInfo(const char *filename, MediaInfo *info);
-void freeMediaInfo(MediaInfo *info);
-int generateSDP(char *file, char *localIp, char *buffer, int buffer_len);
-#endif
 int generateSDPExt(char *localIp, char *buffer, int buffer_len, int video_type, int audio_type, int sample_rate, int profile, int channels);
 void adtsHeader(char *adts_header_buffer, int data_len, int aactype, int frequency, int channels);
 uint64_t getTimeMs(void);
