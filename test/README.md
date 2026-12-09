@@ -19,16 +19,18 @@ sh ./build/build.sh test
 测试使用 GoogleTest 和本机 TCP 回环连接，无需摄像头、MPP、ALSA、FFmpeg 或开发板。
 RTSP 回归通过公开接口执行，发送队列用例直接调用队列接口。
 
+`build.sh test` 和菜单选项 `4` 默认用当前编译器构建测试日志适配器。
+仓库的 `thirdparty/logger/lib/liblogger.so` 是 RK3568 的 AArch64 库。
+如果旧构建目录曾选中它，重新执行测试构建即可更新缓存。
+如需使用真实 logger，可通过环境变量 `RTSP_LOGGER_LIBRARY` 指定与当前编译器匹配的库；库路径请使用绝对路径。
+
 ```sh
-cmake -S . -B build/tests -DBUILD_TESTING=ON \
-  -DRTSP_LOGGER_LIBRARY=/absolute/path/to/liblogger.a
+cmake -S . -B build/tests -DBUILD_TESTING=ON -DRTSP_LOGGER_LIBRARY=
 cmake --build build/tests --target rtsp_server_test -j
 ctest --test-dir build/tests --output-on-failure
 ```
 
-On Windows, select `-G "MinGW Makefiles"` and use a logger library built with
-the same compiler and the bundled logger header's signature. The executable
-and RTSP DLL are placed together. Keep the compiler's runtime DLLs on PATH.
+Windows 使用 MinGW 时，可设置 `CMAKE_GENERATOR="MinGW Makefiles"` 并将工具链的运行时 DLL 所在目录加入 `PATH`。
 
 The pinned `release-1.11.0` source archive is included in
 `thirdparty/googletest`. When testing is enabled, CMake verifies its SHA256,

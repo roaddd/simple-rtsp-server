@@ -41,12 +41,9 @@ build_test_program() {
     mkdir -p "${TEST_BUILD_DIR}"
     cd "${TEST_BUILD_DIR}"
 
-    if [ -n "${RTSP_LOGGER_LIBRARY:-}" ]; then
-        cmake "${ROOT_DIR}" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
-            -DRTSP_LOGGER_LIBRARY="${RTSP_LOGGER_LIBRARY}" || return 1
-    else
-        cmake "${ROOT_DIR}" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON || return 1
-    fi
+    # 未指定本机 logger 时显式清除旧缓存里的库路径，使用测试日志适配器。
+    cmake "${ROOT_DIR}" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
+        -DRTSP_LOGGER_LIBRARY:FILEPATH="${RTSP_LOGGER_LIBRARY:-}" || return 1
     cmake --build "${TEST_BUILD_DIR}" --target rtsp_server_test
 }
 

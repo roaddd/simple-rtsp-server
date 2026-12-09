@@ -3,6 +3,7 @@ cmake_minimum_required(VERSION 3.10)
 project (RTSPSERVER)
 
 option(BUILD_TESTING "Build RTSP public-interface regression tests" OFF)
+set(RTSP_LOGGER_LIBRARY "" CACHE FILEPATH "Logger library built for the selected toolchain")
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
@@ -27,13 +28,20 @@ target_include_directories(rtsp_server
     PUBLIC ${PROJECT_SOURCE_DIR}/include
     PRIVATE ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/src/rtp ${PROJECT_SOURCE_DIR}/src/io_event ${PROJECT_SOURCE_DIR}/3rdparty ${PROJECT_SOURCE_DIR}/thirdparty/logger/inc
 )
-# 显式指定 logger 库可保证主机测试与交叉编译使用匹配的目标架构。
-find_library(RTSP_LOGGER_LIBRARY NAMES logger
-    PATHS ${PROJECT_SOURCE_DIR}/thirdparty/logger/lib)
-if(NOT RTSP_LOGGER_LIBRARY)
-    message(FATAL_ERROR "logger library missing; set RTSP_LOGGER_LIBRARY")
+# 测试默认编译本机日志适配器，避免链接仓库内的 RK3568 预编译库。
+if(BUILD_TESTING AND NOT RTSP_LOGGER_LIBRARY)
+    target_sources(rtsp_server PRIVATE test/test_logger.c)
+else()
+    if(NOT RTSP_LOGGER_LIBRARY)
+        find_library(RTSP_DEFAULT_LOGGER_LIBRARY NAMES logger
+            PATHS "${PROJECT_SOURCE_DIR}/thirdparty/logger/lib")
+        if(NOT RTSP_DEFAULT_LOGGER_LIBRARY)
+            message(FATAL_ERROR "logger library missing; set RTSP_LOGGER_LIBRARY")
+        endif()
+        set(RTSP_LOGGER_LIBRARY "${RTSP_DEFAULT_LOGGER_LIBRARY}")
+    endif()
+    target_link_libraries(rtsp_server ${RTSP_LOGGER_LIBRARY})
 endif()
-target_link_libraries(rtsp_server ${RTSP_LOGGER_LIBRARY})
 if(WIN32)
     # Set the function stack size to 6MB
     add_compile_options(-Wl,--stack,6000000)
@@ -66,12 +74,15 @@ if(DEVICE_LIVE)
     target_link_libraries(rtsp_server_live_device rtsp_server avutil avformat avcodec swscale swresample avdevice)
 endif()
 
-install(TARGETS rtsp_server
-    LIBRARY DESTINATION lib
-    RUNTIME DESTINATION bin
-    ARCHIVE DESTINATION lib
-)
-install(FILES ./include/rtsp_server_api.h DESTINATION include)
+# 内置测试日志适配器的产物仅供回归测试使用。
+if(NOT BUILD_TESTING OR RTSP_LOGGER_LIBRARY)
+    install(TARGETS rtsp_server
+        LIBRARY DESTINATION lib
+        RUNTIME DESTINATION bin
+        ARCHIVE DESTINATION lib
+    )
+    install(FILES ./include/rtsp_server_api.h DESTINATION include)
+endif()
 
 if(BUILD_TESTING)
     enable_testing()
