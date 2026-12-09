@@ -54,8 +54,16 @@ run_test_program() {
         return 1
     fi
     cd "${TEST_BUILD_DIR}"
-    # 展示 GoogleTest 的逐项结果，同时保留 CTest 的超时和退出状态。
-    ctest --verbose
+
+    # CTest 通过管道读取 GTest 输出。按外层终端决定颜色，并允许调用者覆盖。
+    test_color=${GTEST_COLOR:-}
+    if [ -z "${test_color}" ]; then
+        test_color=no
+        if [ -t 1 ] && [ "${TERM:-}" != "dumb" ]; then
+            test_color=yes
+        fi
+    fi
+    GTEST_COLOR="${test_color}" ctest --verbose
 }
 
 # 清理本机、测试、RK3568 构建目录以及安装产物。

@@ -8,6 +8,8 @@ sh ./build/build.sh
 
 选择 `4` 编译 GTest 测试程序，编译成功后可以选择立即执行。回到菜单后可以选 `5`
 运行已编译的测试。脚本会显示 GoogleTest 的逐项结果，CTest 最后汇总整个测试程序的结果。
+在支持颜色的终端中通过项显示为绿色，失败项显示为红色。重定向输出时默认使用纯文本，
+也可设置 `GTEST_COLOR=yes` 或 `GTEST_COLOR=no` 指定颜色模式。
 也可使用命令行直接编译并运行：
 
 ```sh
@@ -22,6 +24,7 @@ sh ./build/build.sh test
 RTSP 回归通过公开接口执行，发送队列用例直接调用队列接口。
 
 `build.sh test` 和菜单选项 `4` 默认用当前编译器构建测试日志适配器。
+适配器的日志前缀只显示源码文件名、函数名和行号。
 仓库的 `thirdparty/logger/lib/liblogger.so` 是 RK3568 的 AArch64 库。
 如果旧构建目录曾选中它，重新执行测试构建即可更新缓存。
 如需使用真实 logger，可通过环境变量 `RTSP_LOGGER_LIBRARY` 指定与当前编译器匹配的库；库路径请使用绝对路径。
