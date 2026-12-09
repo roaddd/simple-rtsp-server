@@ -6,15 +6,17 @@
 sh ./build/build.sh
 ```
 
-选择 `4` 编译 GTest 测试程序，编译成功后可以选择立即执行；回到菜单后也可以选 `5`
-再次运行。也可使用命令行直接编译并运行：
+选择 `4` 编译 GTest 测试程序，编译成功后可以选择立即执行。回到菜单后可以选 `5`
+运行已编译的测试。脚本会显示 GoogleTest 的逐项结果，CTest 最后汇总整个测试程序的结果。
+也可使用命令行直接编译并运行：
 
 ```sh
 sh ./build/build.sh test
 ```
 
 测试使用本机编译器，构建目录为 `build/test-build`。配置完成后，可以在该目录手动执行
-`cmake --build . --target rtsp_server_test` 编译测试，再按需执行 `ctest --output-on-failure`。
+`cmake --build . --target rtsp_server_test` 编译测试，再执行 `ctest --verbose` 查看逐项结果。
+只看汇总和失败日志时，可用 `ctest --output-on-failure`。
 
 测试使用 GoogleTest 和本机 TCP 回环连接，无需摄像头、MPP、ALSA、FFmpeg 或开发板。
 RTSP 回归通过公开接口执行，发送队列用例直接调用队列接口。
@@ -27,7 +29,7 @@ RTSP 回归通过公开接口执行，发送队列用例直接调用队列接口
 ```sh
 cmake -S . -B build/tests -DBUILD_TESTING=ON -DRTSP_LOGGER_LIBRARY=
 cmake --build build/tests --target rtsp_server_test -j
-ctest --test-dir build/tests --output-on-failure
+ctest --test-dir build/tests --verbose
 ```
 
 Windows 使用 MinGW 时，可设置 `CMAKE_GENERATOR="MinGW Makefiles"` 并将工具链的运行时 DLL 所在目录加入 `PATH`。

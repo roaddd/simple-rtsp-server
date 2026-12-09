@@ -54,7 +54,8 @@ run_test_program() {
         return 1
     fi
     cd "${TEST_BUILD_DIR}"
-    ctest --output-on-failure
+    # 展示 GoogleTest 的逐项结果，同时保留 CTest 的超时和退出状态。
+    ctest --verbose
 }
 
 # 清理本机、测试、RK3568 构建目录以及安装产物。
