@@ -49,13 +49,17 @@ build_test_program() {
 
 # 运行已经编译好的 GTest 程序。
 run_test_program() {
-    if [ ! -f "${TEST_BUILD_DIR}/CTestTestfile.cmake" ]; then
-        echo "尚未配置测试构建目录，请先选择编译 GTest 测试程序。"
+    test_program="${TEST_BUILD_DIR}/rtsp_server_test"
+    if [ ! -x "${test_program}" ]; then
+        test_program="${test_program}.exe"
+    fi
+    if [ ! -x "${test_program}" ]; then
+        echo "尚未找到测试程序，请先选择编译 GTest 测试程序。"
         return 1
     fi
-    cd "${TEST_BUILD_DIR}"
+    cd "${TEST_BUILD_DIR}" || return 1
 
-    # CTest 通过管道读取 GTest 输出。按外层终端决定颜色，并允许调用者覆盖。
+    # 按外层终端决定颜色，并允许调用者覆盖。
     test_color=${GTEST_COLOR:-}
     if [ -z "${test_color}" ]; then
         test_color=no
@@ -63,7 +67,9 @@ run_test_program() {
             test_color=yes
         fi
     fi
-    GTEST_COLOR="${test_color}" ctest --verbose
+
+    # 直接运行 GTest，保留原始输出和退出状态，并限制运行时长。
+    GTEST_COLOR="${test_color}" timeout -k 5s 30s "${test_program}"
 }
 
 # 清理本机、测试、RK3568 构建目录以及安装产物。

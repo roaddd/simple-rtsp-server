@@ -7,7 +7,7 @@ sh ./build/build.sh
 ```
 
 选择 `4` 编译 GTest 测试程序，编译成功后可以选择立即执行。回到菜单后可以选 `5`
-运行已编译的测试。脚本会显示 GoogleTest 的逐项结果，CTest 最后汇总整个测试程序的结果。
+运行已编译的测试。脚本直接显示 GoogleTest 的逐项结果和汇总，并通过 `timeout` 设置 30 秒时限。
 在支持颜色的终端中通过项显示为绿色，失败项显示为红色。重定向输出时默认使用纯文本，
 也可设置 `GTEST_COLOR=yes` 或 `GTEST_COLOR=no` 指定颜色模式。
 也可使用命令行直接编译并运行：
@@ -17,8 +17,8 @@ sh ./build/build.sh test
 ```
 
 测试使用本机编译器，构建目录为 `build/test-build`。配置完成后，可以在该目录手动执行
-`cmake --build . --target rtsp_server_test` 编译测试，再执行 `ctest --verbose` 查看逐项结果。
-只看汇总和失败日志时，可用 `ctest --output-on-failure`。
+`cmake --build . --target rtsp_server_test` 编译测试，再执行 `./rtsp_server_test` 查看逐项结果
+（Windows 下运行 `./rtsp_server_test.exe`）。需要 CTest 汇总和失败日志时，可用 `ctest --output-on-failure`。
 
 测试使用 GoogleTest 和本机 TCP 回环连接，无需摄像头、MPP、ALSA、FFmpeg 或开发板。
 RTSP 回归通过公开接口执行，发送队列用例直接调用队列接口。
