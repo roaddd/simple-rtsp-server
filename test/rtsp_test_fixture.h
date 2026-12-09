@@ -59,6 +59,25 @@ inline std::string request(SocketFd fd, const std::string &message) {
     return response;
 }
 
+/** @brief 协商视频传输，返回供 PLAY 和 TEARDOWN 使用的会话标识。 */
+inline std::string setupVideo(SocketFd fd, const std::string &url, const std::string &transport) {
+    auto response = request(fd, "SETUP " + url + "/track0 RTSP/1.0\r\nCSeq: 1\r\nTransport: " +
+                            transport + "\r\n\r\n");
+    auto begin = response.find("\r\nSession: ");
+    if (response.find("RTSP/1.0 200 OK\r\n") != 0 || begin == std::string::npos) {
+        return {};
+    }
+    begin += sizeof("\r\nSession: ") - 1;
+    return response.substr(begin, response.find_first_of(";\r\n", begin) - begin);
+}
+
+/** @brief 对已协商的会话发送控制请求。 */
+inline std::string sessionRequest(SocketFd fd, const std::string &url, const std::string &session,
+                                  const char *method, int cseq) {
+    return request(fd, std::string(method) + " " + url + " RTSP/1.0\r\nCSeq: " +
+                   std::to_string(cseq) + "\r\nSession: " + session + "\r\n\r\n");
+}
+
 }  // namespace rtsp_test
 
 #endif  // RTSP_TEST_FIXTURE_H

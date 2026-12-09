@@ -8,7 +8,7 @@
  * @file rtsp_server_api.h
  * @brief RTSP server 对外 C 接口。
  *
- * 上层通过本文件创建 RTSP session、添加音视频 track、发送编码帧，
+ * 上层通过本文件注册媒体流、添加音视频轨道、发送编码帧，
  * 并接收 RTCP Receiver Report 网络反馈。
  */
 #ifndef _RTSP_SERVER_API_H_
@@ -37,7 +37,7 @@ enum AUDIO_e
 #ifndef RTSP_VIDEO_PACER_MODE_DEFINED
 #define RTSP_VIDEO_PACER_MODE_DEFINED
 /*
- * RTSP session 视频 RTP pacer 开关状态。
+ * RTSP 媒体流的视频 RTP pacer 开关状态。
  * 使用枚举替代裸 int，避免调用层把开关值和 pacing rate 混用。
  */
 typedef enum {
@@ -81,9 +81,9 @@ typedef struct {
 } RtspVideoPacerClientStats;
 
 typedef struct {
-    RtspVideoPacerMode mode;       /* 当前 session pacer 开关。 */
-    int pacing_rate_bps;           /* 当前 session 目标 pacing rate。 */
-    int total_client_count;        /* 当前 session 总客户端数量。 */
+    RtspVideoPacerMode mode;       /* 当前媒体流的 pacer 开关。 */
+    int pacing_rate_bps;           /* 当前媒体流的 pacer 目标码率。 */
+    int total_client_count;        /* 当前媒体流的客户端总数。 */
     int reported_client_count;     /* 本快照实际填充的客户端数量。 */
     RtspVideoPacerClientStats clients[RTSP_VIDEO_PACER_STATS_MAX_CLIENTS];
 } RtspVideoPacerStats;
@@ -106,7 +106,7 @@ typedef struct RtspMediaFrame {
 
 /* RTCP Receiver Report 解析后的网络反馈快照，由 RTSP server 通过回调通知上层。 */
 typedef struct RtspRtcpReceiverReport {
-    const char *session_name;     /* RTSP session 名称，用于上层把反馈归属到具体输出流。 */
+    const char *session_name;     /* 注册媒体流的 URL 路径，此处保留历史字段名。 */
     const char *client_ip;        /* 反馈来源客户端 IP。 */
     int is_audio;                 /* 0 表示视频 RTCP，1 表示音频 RTCP。 */
     uint8_t fraction_lost;        /* RTCP RR fraction lost，0~255 对应 0~100%。 */
@@ -122,15 +122,41 @@ typedef void (*RtspRtcpReportCallback)(const RtspRtcpReceiverReport *report, voi
 int rtspModuleInit(void);
 void rtspModuleDel(void);
 
+/** @brief 由 RTSP 库持有的注册媒体流句柄，内部字段对调用方不可见。 */
+typedef struct rtsp_stream RtspStream;
+
 /**
- * @description: 注册 RTSP 流路径，可在启动前注册；不进行任何文件系统查找。
- * 路径必须为不带前导斜杠的非空 URL path，长度小于 100 字节，不能含空白、?、#。
- * 重复路径返回 NULL。返回句柄由调用者独占，删除前必须停止该流的送帧。
- * @param {char*} session_name
- * @return {*}
+ * @brief 注册一条 RTSP 媒体流，可在服务启动前调用。
+ * @param stream_path 不带前导斜杠的非空 URL 路径，长度小于 100 字节，不能含空白、?、#。
+ * @return 成功返回媒体流句柄，路径重复或注册失败时返回 NULL。
  */
-void* rtspAddSession(const char* session_name);
-void rtspDelSession(void *context);
+RtspStream *rtspAddStream(const char *stream_path);
+
+/**
+ * @brief 删除媒体流并清理其客户端。
+ * @param stream 注册接口返回的媒体流句柄。
+ * @note 调用前须停止向此流送帧；返回后流句柄失效。
+ */
+void rtspDelStream(RtspStream *stream);
+
+/**
+ * @brief 客户端完成首次 PLAY 并注册到媒体流后收到的通知。
+ * @param stream 本次播放对应的注册流，与注册接口返回的句柄相同。
+ * @param userdata 注册此流时提供的应用上下文。
+ */
+typedef void (*RtspStreamPlayCallback)(RtspStream *stream, void *userdata);
+
+/**
+ * @brief 注册媒体流，同时设置该流的新播放通知。
+ * @param stream_path 注册路径，遵循 rtspAddStream 的约定。
+ * @param callback 播放通知回调，可传 NULL。
+ * @param userdata 回调的应用上下文，由调用方持有，至少保持到删除此流或销毁模块的调用返回。
+ * @return 成功返回流句柄，失败返回 NULL。
+ * @note 回调在握手线程执行，可能并发。请尽快返回，可查询流状态，禁止在回调内执行启停或删除操作。
+ *       同一连接重复 PLAY 不触发通知。停服会等待正在执行的回调；重启后流的回调注册继续有效。
+ */
+RtspStream *rtspAddStreamWithPlayCallback(const char *stream_path, RtspStreamPlayCallback callback,
+                                          void *userdata);
 
 /**
  * @brief 后台服务器启动配置。
@@ -165,24 +191,27 @@ void rtspStopServer(void);
 /* 注册 RTCP RR 反馈回调；传 NULL 可取消注册。 */
 void rtspSetRtcpReportCallback(RtspRtcpReportCallback callback, void *userdata);
 
-int sessionAddVideo(void *context, enum VIDEO_e type);
-int sessionAddAudio(void *context, enum AUDIO_e type, int profile, int sample_rate, int channels);
+/** @brief 为指定媒体流配置视频轨道。 */
+int rtspStreamAddVideo(RtspStream *stream, enum VIDEO_e type);
+/** @brief 为指定媒体流配置音频轨道。 */
+int rtspStreamAddAudio(RtspStream *stream, enum AUDIO_e type, int profile, int sample_rate, int channels);
 /*
- * 设置指定 session 的视频 RTP 包级 pacer。
+ * 设置指定媒体流的视频 RTP 包级 pacer。
  * mode 为 RTSP_VIDEO_PACER_DISABLED 表示关闭 pacer，此时忽略 pacing_rate_bps；
  * mode 为 RTSP_VIDEO_PACER_ENABLED 表示开启 pacer，此时 pacing_rate_bps 必须大于 0。
  * 音频 RTP 不受该接口影响。
  */
-int rtspSetSessionVideoPacer(void *context, RtspVideoPacerMode mode, int pacing_rate_bps);
-int rtspGetSessionVideoPacerStats(void *context, RtspVideoPacerStats *stats);
+int rtspStreamSetVideoPacer(RtspStream *stream, RtspVideoPacerMode mode, int pacing_rate_bps);
+int rtspStreamGetVideoPacerStats(RtspStream *stream, RtspVideoPacerStats *stats);
 
 /*
  * 整帧发送 API。server 会把 frame->pts_us 换算到对应媒体的 RTP 时钟域，
  * 并保证同一帧拆出的所有 RTP 包使用同一个 timestamp。
  */
-int sessionSendVideoFrame(void *context, const RtspMediaFrame *frame);
-int sessionSendAudioFrame(void *context, const RtspMediaFrame *frame);
-int rtspSessionGetClientNum(void *context);
+int rtspStreamSendVideoFrame(RtspStream *stream, const RtspMediaFrame *frame);
+int rtspStreamSendAudioFrame(RtspStream *stream, const RtspMediaFrame *frame);
+/** @brief 查询指定媒体流的客户端数；空句柄返回负值。 */
+int rtspStreamGetClientCount(RtspStream *stream);
 
 #ifdef __cplusplus
 }

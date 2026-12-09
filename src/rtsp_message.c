@@ -211,6 +211,14 @@ int handleCmd_404(char *result, int cseq)
 
     return 0;
 }
+/** @brief 回复与当前会话状态不符的 RTSP 请求。 */
+int handleCmd_455(char *result, int cseq)
+{
+    sprintf(result, "RTSP/1.0 455 Method Not Valid in This State\r\n"
+                    "CSeq: %d\r\n\r\n", cseq);
+    return 0;
+}
+
 int handleCmd_500(char *result, int cseq)
 {
     sprintf(result, "RTSP/1.0 500 SERVER ERROR\r\n"

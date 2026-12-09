@@ -28,5 +28,6 @@ int handleCmd_SETUP_TCP(char *result, int cseq, char *localIp, char *clientip, i
 int handleCmd_SETUP_UDP(char *result, int cseq, int clientRtpPort, int clientRtcpPort, int serverRtpPort, int serverRtcpPort, char *session);
 int handleCmd_PLAY(char *result, int cseq, char *url, char *session);
 int handleCmd_404(char *result, int cseq);
+int handleCmd_455(char *result, int cseq);
 int handleCmd_500(char *result, int cseq);
 #endif

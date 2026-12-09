@@ -24,7 +24,7 @@
 #define VIDEO_DATA_MAX_SIZE 2 * 1024 * 1024
 
 /**
- * 当前每调一次 sessionSendVideoFrame()，rtsp-server 就直接对每个正在 PLAY 的 client 发送 RTP
+ * 当前每调一次 rtspStreamSendVideoFrame()，rtsp-server 就直接对每个正在 PLAY 的 client 发送 RTP
  */
 
 enum TRANSPORT_e
@@ -41,7 +41,7 @@ enum MEDIA_e
 #ifndef RTSP_VIDEO_PACER_MODE_DEFINED
 #define RTSP_VIDEO_PACER_MODE_DEFINED
 /*
- * RTSP session 视频 RTP pacer 开关状态。
+ * RTSP 媒体流的视频 RTP pacer 开关状态。
  * 使用枚举替代裸 int，避免调用层把开关值和 pacing rate 混用。
  */
 typedef enum {
@@ -85,9 +85,9 @@ typedef struct {
 } RtspVideoPacerClientStats;
 
 typedef struct {
-    RtspVideoPacerMode mode;       /* 当前 session pacer 开关。 */
-    int pacing_rate_bps;           /* 当前 session 目标 pacing rate。 */
-    int total_client_count;        /* 当前 session 总客户端数量。 */
+    RtspVideoPacerMode mode;       /* 当前媒体流的 pacer 开关。 */
+    int pacing_rate_bps;           /* 当前媒体流的 pacer 目标码率。 */
+    int total_client_count;        /* 当前媒体流的客户端总数。 */
     int reported_client_count;     /* 本快照实际填充的客户端数量。 */
     RtspVideoPacerClientStats clients[RTSP_VIDEO_PACER_STATS_MAX_CLIENTS];
 } RtspVideoPacerStats;
@@ -158,7 +158,7 @@ struct clientinfo_st
 
     void (*send_call_back)(void *arg); // Audio and video processing callback function
     int events;                        // EPOLLIN, EPLLOUT, EPOLLERR ,EPOLLRDHUP
-    struct rtsp_stream *session;        // Point to session structure
+    RtspStream *stream;                 /* 当前客户端归属的媒体流。 */
 
     struct RtpPacket *rtp_packet;   // video
     struct RtpPacket *rtp_packet_1; // audio
@@ -174,24 +174,28 @@ struct clientinfo_st
     int len;
     int pos;
 };
-/*rtsp session*/
+/** @brief 注册媒体流及其轨道、回调和客户端状态。 */
 struct rtsp_stream
 {
     /* 显式注册的 RTSP URL 路径，不具有文件系统含义。 */
     char *stream_path;
     mthread_mutex_t mut;
-    struct clientinfo_st clientinfo[CLIENTMAX]; // Client connection queue for session
+    RtspStreamPlayCallback play_callback; /* 随流注册，删除开始时清空。 */
+    void *play_userdata;                  /* 由注册流的调用方持有。 */
+    unsigned int play_callbacks_in_flight; /* 已取出但尚未完成的回调数，受 mut 保护。 */
+    mthread_cond_t play_callbacks_idle;    /* 最后一条回调收尾后唤醒删流线程。 */
+    struct clientinfo_st clientinfo[CLIENTMAX]; /* 此媒体流的客户端槽位。 */
     int count;
     int pos;
 
-    // Custom session
+    /* 媒体轨道配置。 */
     enum VIDEO_e video_type;
     enum AUDIO_e audio_type;
     int profile;
     int sample_rate;
     int channels;
-    RtspVideoPacerMode video_pacer_mode; /* 当前 session 是否启用视频 RTP 包级 pacer。 */
-    int video_pacing_rate_bps;         /* 当前 session 的视频 RTP pacing 目标码率，单位 bit/s。 */
+    RtspVideoPacerMode video_pacer_mode; /* 当前媒体流的 pacer 开关。 */
+    int video_pacing_rate_bps;          /* 当前媒体流的视频 RTP pacer 目标码率，单位 bit/s。 */
 };
 /**
  * initialization, must be called at the beginning of the program
@@ -208,7 +212,7 @@ void moduleDel();
  * Initialize the client and set default information
  * @return 0:ok <0:error
  */
-int initClient(struct rtsp_stream *session, struct clientinfo_st *clientinfo);
+int initClient(RtspStream *stream, struct clientinfo_st *clientinfo);
 /**
  * Clear client connection
  * @return 0:ok <0:error
@@ -224,61 +228,56 @@ int createClient(struct clientinfo_st *clientinfo,
     socket_t client_sock_fd, int sig_0, int sig_1, int sig_2, int sig_3, int ture_of_tcp, /*tcp*/
     socket_t server_rtp_fd, socket_t server_rtcp_fd, socket_t server_rtp_fd_1, socket_t server_rtcp_fd_1, char *client_ip, int client_rtp_port, int client_rtcp_port, int client_rtp_port_1, int client_rtcp_port_1 /*udp*/
     );
+/** @brief 注册媒体流并返回其句柄。 */
+RtspStream *registerStream(const char *stream_path, RtspStreamPlayCallback callback, void *userdata);
+/** @brief 删除媒体流并回收相关客户端。 */
+void deleteStream(RtspStream *stream);
 /**
- * add custom session(live)
- * @return context
- */
-void* addCustomSession(const char* session_name);
-/**
- * delete custom session
- */
-void delCustomSession(void *context);
-/**
- * add video(custom session)
+ * 为媒体流配置视频轨道。
  * @return 0:ok <0:error
  */
-int addVideo(void *context, enum VIDEO_e type);
+int addVideo(RtspStream *stream, enum VIDEO_e type);
 /**
- * add audio(custom session), profile for AAC
+ * 为媒体流配置音频轨道；profile 用于 AAC。
  * @return 0:ok <0:error
  */
-int addAudio(void *context, enum AUDIO_e type, int profile, int sample_rate, int channels);
+int addAudio(RtspStream *stream, enum AUDIO_e type, int profile, int sample_rate, int channels);
 /**
- * 设置自定义 session 的视频 RTP 包级 pacer。
- * @param context addCustomSession 返回的 session 指针。
+ * 设置媒体流的视频 RTP 包级 pacer。
+ * @param stream registerStream 返回的媒体流句柄。
  * @param mode pacer 开关状态。
  * @param pacing_rate_bps 目标码率，单位 bit/s；mode 为 RTSP_VIDEO_PACER_ENABLED 时必须大于 0。
  * @return 0:ok <0:error
  */
-int setVideoPacer(void *context, RtspVideoPacerMode mode, int pacing_rate_bps);
-int getVideoPacerStats(void *context, RtspVideoPacerStats *stats);
+int setVideoPacer(RtspStream *stream, RtspVideoPacerMode mode, int pacing_rate_bps);
+int getVideoPacerStats(RtspStream *stream, RtspVideoPacerStats *stats);
 /**
  * 发送一帧编码视频。H264 Annex-B 帧在 RTSP server 内部拆成 RTP NALU/FU-A 包，
  * 并使用 frame->pts_us 作为 RTP timestamp 的换算基准。
  * @return 0:ok <0:error
  */
-int sendVideoFrame(void *context, const RtspMediaFrame *frame);
+int sendVideoFrame(RtspStream *stream, const RtspMediaFrame *frame);
 /**
  * 发送一帧编码音频。AAC payload 不含 ADTS；PCMA 为原始 G711A 数据。
  * @return 0:ok <0:error
  */
-int sendAudioFrame(void *context, const RtspMediaFrame *frame);
+int sendAudioFrame(RtspStream *stream, const RtspMediaFrame *frame);
 
-int getSessionAudioType(struct rtsp_stream *session);
-int getSessionAudioInfo(struct rtsp_stream *session, int *sample_rate, int *channels, int *profile);
-int getSessionVideoType(struct rtsp_stream *session);
+int getStreamAudioType(RtspStream *stream);
+int getStreamAudioInfo(RtspStream *stream, int *sample_rate, int *channels, int *profile);
+int getStreamVideoType(RtspStream *stream);
 /**
  * Check whether the stream named by the RTSP URL path exists.
  * Only registered stream paths are accepted; no filesystem lookup occurs.
  * @param suffix URL path after the host's first '/', without the leading '/'.
  * @return 1 if found, 0 otherwise.
  */
-int sessionIsExist(char* suffix);
+int streamIsRegistered(char* suffix);
 /**
  * generate SDP
  * @return 0:ok <0:error
  */
-int sessionGenerateSDP(char *suffix, char *localIp, char *buffer, int buffer_len);
+int streamGenerateSDP(char *suffix, char *localIp, char *buffer, int buffer_len);
 
 /**
  * add client
@@ -294,6 +293,6 @@ int addClient(char* suffix,
  * @return client numbers
  */
 int getClientNum();
-int getSessionClientNum(void *context);
+int getStreamClientCount(RtspStream *stream);
 
 #endif

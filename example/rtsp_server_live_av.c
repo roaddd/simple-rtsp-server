@@ -19,7 +19,7 @@
 const char *file;
 const char *file_audio;
 int run_flag = 1;
-void *context;
+RtspStream *stream;
 static int startCode3(uint8_t *buffer, int len){
     if(len < 3){
         return 0;
@@ -135,10 +135,10 @@ void *sendVideoDataThd(void *arg){
         }
         {
             RtspMediaFrame rtsp_frame = { frame, frame_size, getTimeMs() * 1000ULL };
-            ret = sessionSendVideoFrame(context, &rtsp_frame);
+            ret = rtspStreamSendVideoFrame(stream, &rtsp_frame);
         }
         if(ret < 0){
-            printf("sessionSendVideoFrame error\n");
+            printf("rtspStreamSendVideoFrame error\n");
         }
     }
     if(frame){
@@ -240,10 +240,10 @@ void *sendAudioDataThd(void *arg){
         }
         {
             RtspMediaFrame rtsp_frame = { frame + 7, (int)header.aac_frame_length - 7, getTimeMs() * 1000ULL };
-            ret = sessionSendAudioFrame(context, &rtsp_frame);
+            ret = rtspStreamSendAudioFrame(stream, &rtsp_frame);
         }
         if(ret < 0){
-            printf("sessionSendAudioFrame error\n");
+            printf("rtspStreamSendAudioFrame error\n");
         }
         m_sleep(23);
     }
@@ -264,19 +264,19 @@ int main(int argc, char *argv[])
         return -1;
     }
     // add custom session
-    context = rtspAddSession("live");
-    if(context == NULL){
-        printf("rtspAddSession error\n");
+    stream = rtspAddStream("live");
+    if(stream == NULL){
+        printf("rtspAddStream error\n");
         return -1;
     }
-    ret = sessionAddVideo(context, VIDEO_H264);
+    ret = rtspStreamAddVideo(stream, VIDEO_H264);
     if(ret < 0){
-        printf("sessionAddVideo error\n");
+        printf("rtspStreamAddVideo error\n");
         return -1;
     }
-    ret = sessionAddAudio(context, AUDIO_AAC, 1, 44100, 2);
+    ret = rtspStreamAddAudio(stream, AUDIO_AAC, 1, 44100, 2);
     if(ret < 0){
-        printf("sessionAddAudio error\n");
+        printf("rtspStreamAddAudio error\n");
         return -1;
     }
     printf("rtsp://%s:%d/live\n", SERVER_IP, SERVER_PORT);
@@ -301,7 +301,7 @@ int main(int argc, char *argv[])
     }
     run_flag = 0;
     rtspStopServer();
-    rtspDelSession(context);
+    rtspDelStream(stream);
     rtspModuleDel();
     return 0;
 }

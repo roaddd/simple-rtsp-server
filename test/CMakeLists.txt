@@ -33,6 +33,8 @@ add_executable(rtsp_server_test
     lifecycle_test.cpp
     stream_registration_test.cpp
     tcp_transport_test.cpp
+    udp_transport_test.cpp
+    play_notification_test.cpp
     socket_outbox_test.cpp
 )
 set_target_properties(rtsp_server_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")

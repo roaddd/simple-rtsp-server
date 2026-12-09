@@ -112,5 +112,42 @@ void m_sleep(int millisecond){
 }
 #endif
 
+/** @brief 初始化条件变量，返回 0 表示成功。 */
+int mthread_cond_init(mthread_cond_t *cond) {
+#ifdef _WIN32
+    InitializeConditionVariable(cond);
+    return 0;
+#else
+    return pthread_cond_init(cond, NULL);
+#endif
+}
+
+/** @brief 释放已持有的互斥锁并等待，返回前重新获取该锁。 */
+void mthread_cond_wait(mthread_cond_t *cond, mthread_mutex_t *mutex) {
+#ifdef _WIN32
+    SleepConditionVariableCS(cond, mutex, INFINITE);
+#else
+    pthread_cond_wait(cond, mutex);
+#endif
+}
+
+/** @brief 唤醒一个等待者；等待者需要重新检查条件。 */
+void mthread_cond_signal(mthread_cond_t *cond) {
+#ifdef _WIN32
+    WakeConditionVariable(cond);
+#else
+    pthread_cond_signal(cond);
+#endif
+}
+
+/** @brief 销毁条件变量，调用方须确保没有等待者。 */
+void mthread_cond_destroy(mthread_cond_t *cond) {
+#ifdef _WIN32
+    (void)cond;
+#else
+    pthread_cond_destroy(cond);
+#endif
+}
+
 
 

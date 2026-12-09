@@ -197,7 +197,7 @@ static void updateRtcpReceiverReport(struct clientinfo_st *clientinfo, struct Rt
         if(g_rtcp_report_callback != NULL){
             // 将内部统计转换为稳定的对外结构，并按实际归类结果设置音视频标志。
             memset(&report, 0, sizeof(report));
-            report.session_name = clientinfo->session ? clientinfo->session->stream_path : NULL;
+            report.session_name = clientinfo->stream ? clientinfo->stream->stream_path : NULL;
             report.client_ip = clientinfo->client_ip;
             report.is_audio = (target_ctx == &clientinfo->rtcp_rx_audio) ? 1 : 0;
             report.fraction_lost = target_ctx->fraction_lost;

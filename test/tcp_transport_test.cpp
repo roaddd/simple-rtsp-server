@@ -17,24 +17,20 @@ using RtspTcpTransport = RtspTest;
 
 /** @brief 通过 SETUP 和 PLAY 建立 TCP 交织传输，返回后续请求使用的会话标识。 */
 std::string play(SocketFd fd, const std::string &url) {
-    auto setup = request(fd, "SETUP " + url + "/track0 RTSP/1.0\r\nCSeq: 1\r\n"
-                         "Transport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n\r\n");
-    auto begin = setup.find("Session: ");
-    if (setup.find("200 OK") == std::string::npos || begin == std::string::npos) {
+    auto session = setupVideo(fd, url, "RTP/AVP/TCP;unicast;interleaved=0-1");
+    if (session.empty()) {
         return {};
     }
-    begin += sizeof("Session: ") - 1;
-    auto session = setup.substr(begin, setup.find("\r\n", begin) - begin);
-    auto response = request(fd, "PLAY " + url + " RTSP/1.0\r\nCSeq: 2\r\nSession: " + session + "\r\n\r\n");
+    auto response = sessionRequest(fd, url, session, "PLAY", 2);
     return response.find("200 OK") != std::string::npos ? session : std::string();
 }
 
 /** @brief 在有限时间内等待握手线程注册或 IO 线程移除客户端。 */
-bool waitForClientCount(void *stream, int expected_count) {
+bool waitForClientCount(RtspStream *stream, int expected_count) {
     using Clock = std::chrono::steady_clock;
     auto deadline = Clock::now() + std::chrono::seconds(2);
     do {
-        if (rtspSessionGetClientNum(stream) == expected_count) {
+        if (rtspStreamGetClientCount(stream) == expected_count) {
             return true;
         }
 #ifdef _WIN32
@@ -43,7 +39,7 @@ bool waitForClientCount(void *stream, int expected_count) {
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
 #endif
     } while (Clock::now() < deadline);
-    return rtspSessionGetClientNum(stream) == expected_count;
+    return rtspStreamGetClientCount(stream) == expected_count;
 }
 
 /** @brief 接收交织包直到视频 RTP marker 置位，保留尚未收齐的数据。 */
@@ -78,9 +74,9 @@ void receiveVideoFrame(SocketFd fd, std::vector<uint8_t> &received) {
 
 /** @brief 慢客户端积压时，媒体提交及时返回，健康客户端仍持续收到完整视频帧。 */
 TEST_F(RtspTcpTransport, NonReadingClientCannotBlockFrameSubmissionOrAnotherViewer) {
-    auto stream = rtspAddSession("live");
+    auto stream = rtspAddStream("live");
     ASSERT_NE(nullptr, stream);
-    ASSERT_EQ(0, sessionAddVideo(stream, VIDEO_H264));
+    ASSERT_EQ(0, rtspStreamAddVideo(stream, VIDEO_H264));
     int port = findUnusedPort();
     ASSERT_GT(port, 0);
     ASSERT_EQ(0, startServer(port));
@@ -104,7 +100,7 @@ TEST_F(RtspTcpTransport, NonReadingClientCannotBlockFrameSubmissionOrAnotherView
         RtspMediaFrame frame = {data.data(), static_cast<int>(data.size()),
                                 static_cast<uint64_t>(frame_number) * 40000};
         auto start = std::chrono::steady_clock::now();
-        ASSERT_EQ(0, sessionSendVideoFrame(stream, &frame));
+        ASSERT_EQ(0, rtspStreamSendVideoFrame(stream, &frame));
         EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(250));
         ASSERT_NO_FATAL_FAILURE(receiveVideoFrame(healthy.get(), received));
     }
@@ -112,14 +108,14 @@ TEST_F(RtspTcpTransport, NonReadingClientCannotBlockFrameSubmissionOrAnotherView
     // 积压超限只断开慢客户端，正常客户端保留到服务器停止。
     EXPECT_TRUE(waitForClientCount(stream, 1));
     rtspStopServer();
-    EXPECT_EQ(0, rtspSessionGetClientNum(stream));
+    EXPECT_EQ(0, rtspStreamGetClientCount(stream));
 }
 
 /** @brief 客户端收到完整 TEARDOWN 响应后，能在服务器继续运行时读到连接 EOF。 */
 TEST_F(RtspTcpTransport, TeardownReplyIsDeliveredBeforeClosingTheClient) {
-    auto stream = rtspAddSession("live");
+    auto stream = rtspAddStream("live");
     ASSERT_NE(nullptr, stream);
-    ASSERT_EQ(0, sessionAddVideo(stream, VIDEO_H264));
+    ASSERT_EQ(0, rtspStreamAddVideo(stream, VIDEO_H264));
     int port = findUnusedPort();
     ASSERT_GT(port, 0);
     ASSERT_EQ(0, startServer(port));

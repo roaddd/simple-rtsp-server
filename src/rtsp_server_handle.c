@@ -207,48 +207,58 @@ int rtspStartServer(int auth, const char *ip, int port, const char *user, const 
     return 0;
 }
 
-/**
- * @brief 注册一条供客户端访问的媒体流路径。
- * @note 公开名称保留兼容性，返回值实际指向媒体流而不是某个客户端的 RTSP 会话。
- */
-void *rtspAddSession(const char *name) { return addCustomSession(name); }
+/** @brief 注册一条供客户端访问的媒体流路径。 */
+RtspStream *rtspAddStream(const char *stream_path) {
+    return rtspAddStreamWithPlayCallback(stream_path, NULL, NULL);
+}
+
+/** @brief 将新流和播放回调一起发布到注册表，供握手线程查找。 */
+RtspStream *rtspAddStreamWithPlayCallback(const char *stream_path, RtspStreamPlayCallback callback, void *userdata) {
+    return registerStream(stream_path, callback, userdata);
+}
 /**
  * @brief 删除媒体流并清理其客户端。
  * @note 调用方须先停止向该流提交媒体，不得在库回调内删除流。
  */
-void rtspDelSession(void *context) { delCustomSession(context); }
+void rtspDelStream(RtspStream *stream) { deleteStream(stream); }
 /**
  * @brief 为注册流设置视频轨道类型。
  * @note 由内部流模型保存配置，应在向客户端公开该流之前完成设置。
  */
-int sessionAddVideo(void *context, enum VIDEO_e type) { return addVideo(context, type); }
+int rtspStreamAddVideo(RtspStream *stream, enum VIDEO_e type) { return addVideo(stream, type); }
 /**
  * @brief 为注册流设置音频轨道描述。
  * @note profile、采样率和声道数用于 SDP 与 RTP 时间戳换算。
  */
-int sessionAddAudio(void *context, enum AUDIO_e type, int profile, int rate, int channels) { return addAudio(context, type, profile, rate, channels); }
+int rtspStreamAddAudio(RtspStream *stream, enum AUDIO_e type, int profile, int rate, int channels) {
+    return addAudio(stream, type, profile, rate, channels);
+}
 /**
  * @brief 设置指定流的视频发送节奏参数。
  * @note 当前打包器保留统计但暂停等待逻辑，不能在媒体提交线程中恢复阻塞休眠。
  */
-int rtspSetSessionVideoPacer(void *context, RtspVideoPacerMode mode, int rate) { return setVideoPacer(context, mode, rate); }
+int rtspStreamSetVideoPacer(RtspStream *stream, RtspVideoPacerMode mode, int rate) {
+    return setVideoPacer(stream, mode, rate);
+}
 /**
  * @brief 读取指定流的客户端发送节奏统计快照。
  * @note 快照复制由内部流锁保护，不向调用者暴露客户端内部指针。
  */
-int rtspGetSessionVideoPacerStats(void *context, RtspVideoPacerStats *stats) { return getVideoPacerStats(context, stats); }
+int rtspStreamGetVideoPacerStats(RtspStream *stream, RtspVideoPacerStats *stats) {
+    return getVideoPacerStats(stream, stats);
+}
 /**
  * @brief 提交一帧完整编码视频。
  * @note 返回前完成打包及发送队列复制，不持有上层帧缓冲；返回成功不代表远端已收到。
  */
-int sessionSendVideoFrame(void *context, const RtspMediaFrame *frame) { return sendVideoFrame(context, frame); }
+int rtspStreamSendVideoFrame(RtspStream *stream, const RtspMediaFrame *frame) { return sendVideoFrame(stream, frame); }
 /**
  * @brief 提交一帧编码音频。
  * @note 音频与同连接控制消息共用有界字节队列，防止 TCP 交织内容被不同写入路径打乱。
  */
-int sessionSendAudioFrame(void *context, const RtspMediaFrame *frame) { return sendAudioFrame(context, frame); }
+int rtspStreamSendAudioFrame(RtspStream *stream, const RtspMediaFrame *frame) { return sendAudioFrame(stream, frame); }
 /**
  * @brief 查询注册流当前的客户端数量。
  * @note 统计读取由内部流锁保护；传入空句柄时返回错误。
  */
-int rtspSessionGetClientNum(void *context) { return getSessionClientNum(context); }
+int rtspStreamGetClientCount(RtspStream *stream) { return getStreamClientCount(stream); }

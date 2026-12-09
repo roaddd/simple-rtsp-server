@@ -93,6 +93,7 @@ void *doClientThd(void *arg)
     char *client_ip = arg_thd->client_ip;
     int client_port = arg_thd->client_port;
     char suffix[100] = {0};
+    char setup_stream_path[sizeof(suffix)] = {0}; /* 已成功协商传输的媒体流路径。 */
     char url_setup[100] = {0};
     char track[1024] = {0};
     char url_play[1024] = {0};
@@ -202,8 +203,12 @@ void *doClientThd(void *arg)
                 handleCmd_404(send_buf, cseq);
                 goto out;
             }
+            if (setup_stream_path[0] != '\0' && strcmp(suffix, setup_stream_path) != 0) {
+                handleCmd_455(send_buf, cseq);
+                goto out;
+            }
             /* OPTIONS/DESCRIBE 被跳过时，SETUP 仍要独立确认 session 存在。 */
-            ret = sessionIsExist(suffix);
+            ret = streamIsRegistered(suffix);
             if (ret <= 0) {
                 printf("The resource does not exist\n");
                 handleCmd_404(send_buf, cseq);
@@ -255,7 +260,7 @@ void *doClientThd(void *arg)
                 handleCmd_404(send_buf, cseq);
                 goto out;
             }
-            ret = sessionIsExist(suffix);
+            ret = streamIsRegistered(suffix);
             findflag = 1;
             if(ret <= 0){ // The resource does not exist
                 printf("The resource does not exist\n");
@@ -272,7 +277,7 @@ void *doClientThd(void *arg)
                     handleCmd_404(send_buf, cseq);
                     goto out;
                 }
-                ret = sessionIsExist(suffix);
+                ret = streamIsRegistered(suffix);
                 if (ret <= 0){ // The resource does not exist
                     printf("The resource does not exist\n");
                     handleCmd_404(send_buf, cseq);
@@ -283,7 +288,7 @@ void *doClientThd(void *arg)
             char sdp[1024];
             char localIp[100];
             sscanf(request_message.url, "rtsp://%[^:]:", localIp);
-            ret = sessionGenerateSDP(suffix, localIp, sdp, sizeof(sdp));
+            ret = streamGenerateSDP(suffix, localIp, sdp, sizeof(sdp));
             if(ret < 0){
                 handleCmd_500(send_buf, cseq);
                 goto out;
@@ -292,15 +297,24 @@ void *doClientThd(void *arg)
         }
         else if(!strcmp(request_message.method, "SETUP") && ture_of_rtp_tcp == 0){ // RTP_OVER_UDP
             sscanf(request_message.url, "rtsp://%[^:]:", local_ip);
-            if(strcmp(track, "track0") == 0){
-                /* 创建两个 RTP 套接字，并通过 fd1/fd2 返回其描述符，同时把分配的端口号写入 port1 和 port2 */
-                createRtpSockets(&server_udp_socket_rtp_fd, &server_udp_socket_rtcp_fd, &server_rtp_port, &server_rtcp_port);
-                handleCmd_SETUP_UDP(send_buf, cseq, client_rtp_port, client_rtcp_port, server_rtp_port, server_rtcp_port, session_id);
+            int video_track = strcmp(track, "track0") == 0;
+            socket_t *rtp_socket = video_track ? &server_udp_socket_rtp_fd : &server_udp_socket_rtp_1_fd;
+            socket_t *rtcp_socket = video_track ? &server_udp_socket_rtcp_fd : &server_udp_socket_rtcp_1_fd;
+            int *rtp_port = video_track ? &server_rtp_port : &server_rtp_port_1;
+            int *rtcp_port = video_track ? &server_rtcp_port : &server_rtcp_port_1;
+            /* 同一轨道重试 SETUP 时复用端口，只有绑定成功才记录协商结果。 */
+            if (*rtp_socket == INVALID_SOCKET &&
+                createRtpSockets(rtp_socket, rtcp_socket, rtp_port, rtcp_port) < 0) {
+                *rtp_socket = INVALID_SOCKET;
+                *rtcp_socket = INVALID_SOCKET;
+                handleCmd_500(send_buf, cseq);
+                goto out;
             }
-            else{
-                createRtpSockets(&server_udp_socket_rtp_1_fd, &server_udp_socket_rtcp_1_fd, &server_rtp_port_1, &server_rtcp_port_1);
-                handleCmd_SETUP_UDP(send_buf, cseq, client_rtp_port_1, client_rtcp_port_1, server_rtp_port_1, server_rtcp_port_1, session_id);
-            }
+            handleCmd_SETUP_UDP(send_buf, cseq,
+                                video_track ? client_rtp_port : client_rtp_port_1,
+                                video_track ? client_rtcp_port : client_rtcp_port_1,
+                                *rtp_port, *rtcp_port, session_id);
+            strcpy(setup_stream_path, suffix);
         }
         else if(!strcmp(request_message.method, "SETUP") && ture_of_rtp_tcp == 1){ // RTP_OVER_TCP
             sscanf(request_message.url, "rtsp://%[^:]:", local_ip);
@@ -310,15 +324,21 @@ void *doClientThd(void *arg)
             else{
                 handleCmd_SETUP_TCP(send_buf, cseq, local_ip, client_ip, sig_2, sig_3, session_id);
             }
+            strcpy(setup_stream_path, suffix);
         }
         else if(!strcmp(request_message.method, "PLAY")){
             memset(url_play, 0, sizeof(url_play));
             memset(track, 0, sizeof(track));
             strcpy(url_play, request_message.url);
             if (parse_rtsp_suffix(request_message.url, suffix, sizeof(suffix)) != 0 ||
-                sessionIsExist(suffix) <= 0) {
+                streamIsRegistered(suffix) <= 0) {
                 printf("invalid PLAY url: %s\n", request_message.url);
                 handleCmd_404(send_buf, cseq);
+                goto out;
+            }
+            /* 只允许进入已协商流的播放状态，避免错误请求生成播放通知。 */
+            if (strcmp(suffix, setup_stream_path) != 0) {
+                handleCmd_455(send_buf, cseq);
                 goto out;
             }
             handleCmd_PLAY(send_buf, cseq, url_play, session_id);
@@ -337,7 +357,10 @@ need_more_data:
             printf("---------------S->C--------------\n");
             printf("%s", send_buf);
 #endif
-            sendWithTimeout(client_sock_fd, (const char*)send_buf, strlen(send_buf), 0);
+            if (sendWithTimeout(client_sock_fd, (const char*)send_buf, strlen(send_buf), 0) < 0) {
+                send_buf[0] = '\0';
+                goto out;
+            }
             memset(send_buf, 0, sizeof(send_buf));
         }
         memmove(recv_buf, recv_buf + used_bytes, total_len - used_bytes);

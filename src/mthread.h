@@ -8,6 +8,7 @@
 #include <pthread.h>
 typedef pthread_t mthread_t;
 typedef pthread_mutex_t mthread_mutex_t;
+typedef pthread_cond_t mthread_cond_t;
 #elif defined(_WIN32) || defined(_WIN64)
 #include <windows.h>
 #define TASK_SCHEDULER_PRIORITY_LOW       0
@@ -17,6 +18,7 @@ typedef pthread_mutex_t mthread_mutex_t;
 #define TASK_SCHEDULER_PRIORITY_REALTIME  4
 typedef HANDLE mthread_t;
 typedef CRITICAL_SECTION mthread_mutex_t;
+typedef CONDITION_VARIABLE mthread_cond_t;
 #endif
 
 typedef void* (*mthread_func)(void *);
@@ -25,6 +27,10 @@ int mthread_mutex_init(mthread_mutex_t *mthread_mutex, void *attr);
 int mthread_mutex_lock(mthread_mutex_t *mthread_mutex);
 int mthread_mutex_unlock(mthread_mutex_t *mthread_mutex);
 int mthread_mutex_destroy(mthread_mutex_t *mthread_mutex);
+int mthread_cond_init(mthread_cond_t *cond);
+void mthread_cond_wait(mthread_cond_t *cond, mthread_mutex_t *mutex);
+void mthread_cond_signal(mthread_cond_t *cond);
+void mthread_cond_destroy(mthread_cond_t *cond);
 int mthread_create(mthread_t *mthread, void *attr, mthread_func thd_func, void *arg);
 int mthread_detach(mthread_t mthread);
 int mthread_join(mthread_t mthread, void **retval);

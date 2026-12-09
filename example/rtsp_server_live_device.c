@@ -9,7 +9,7 @@
 #define SERVER_PORT 8554
 #define USER        "admin"
 #define PASSWORD    "123456"
-static void *context;
+static RtspStream *stream;
 static int run_flag = 1;
 // FILE *output_h264 = NULL;
 void print_nalu_type(uint8_t nalu_type) {
@@ -38,8 +38,8 @@ void videoCallback(uint8_t *data, int data_len, void *arg){
     rtsp_frame.data = data;
     rtsp_frame.data_len = data_len;
     rtsp_frame.pts_us = getTimeMs() * 1000ULL;
-    if(sessionSendVideoFrame(context, &rtsp_frame) < 0){
-        printf("sessionSendVideoFrame error\n");
+    if(rtspStreamSendVideoFrame(stream, &rtsp_frame) < 0){
+        printf("rtspStreamSendVideoFrame error\n");
     }
 }
 void *sendVideoDataThd(void *arg){
@@ -60,8 +60,8 @@ void audioCallback(uint8_t *data, int data_len, void *arg){
     // fwrite(data, 1, data_len, output_aac);
     int adts_header_len = 7;
     RtspMediaFrame rtsp_frame = { data + adts_header_len, data_len - adts_header_len, getTimeMs() * 1000ULL };
-    if(sessionSendAudioFrame(context, &rtsp_frame) < 0){
-        printf("sessionSendAudioFrame error\n");
+    if(rtspStreamSendAudioFrame(stream, &rtsp_frame) < 0){
+        printf("rtspStreamSendAudioFrame error\n");
     }
 }
 void *sendAudioDataThd(void *arg){
@@ -83,19 +83,19 @@ int main(int argc, char *argv[])
         return -1;
     }
     // add custom session
-    context = rtspAddSession("live");
-    if(context == NULL){
-        printf("rtspAddSession error\n");
+    stream = rtspAddStream("live");
+    if(stream == NULL){
+        printf("rtspAddStream error\n");
         return -1;
     }
-    ret = sessionAddVideo(context, VIDEO_H264);
+    ret = rtspStreamAddVideo(stream, VIDEO_H264);
     if(ret < 0){
-        printf("sessionAddVideo error\n");
+        printf("rtspStreamAddVideo error\n");
         return -1;
     }
-    ret = sessionAddAudio(context, AUDIO_AAC, 1, SAMPLE_RATE, CHANNELS);
+    ret = rtspStreamAddAudio(stream, AUDIO_AAC, 1, SAMPLE_RATE, CHANNELS);
     if(ret < 0){
-        printf("sessionAddAudio error\n");
+        printf("rtspStreamAddAudio error\n");
         return -1;
     }
     printf("rtsp://%s:%d/live\n", SERVER_IP, SERVER_PORT);
@@ -127,7 +127,7 @@ int main(int argc, char *argv[])
     stopAudioDevice();
 
     rtspStopServer();
-    rtspDelSession(context);
+    rtspDelStream(stream);
     rtspModuleDel();
     return 0;
 }

@@ -41,6 +41,7 @@ int result = rtspStartServerAsync(&config);
 返回后即可释放。此前使用后台接口的调用方需要更新调用方式并重新编译。
 
 文件回放选项、`rtspConfigSession` 和文件服务器程序已删除。升级时需重新编译库。
-当前仍为进程内单服务器，公开接口中的 session 是历史命名，实际代表注册的媒体流。
+当前仍为进程内单服务器。使用 `rtspAddStream` 注册媒体流，`rtspDelStream` 删除媒体流。
+轨道配置、媒体提交和统计查询使用 `rtspStream*` 接口。升级时请同步更新调用方和依赖库。
 
 详细约定见 [组件契约](docs/component_contract.md)，测试见 [gtest 说明](test/README.md)。

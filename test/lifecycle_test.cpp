@@ -52,9 +52,9 @@ TEST_F(RtspLifecycle, StartAcceptsExtendedConfiguration) {
 
 /** @brief 客户端停在握手阶段时，服务器仍能完成停止并多次在同端口重启。 */
 TEST_F(RtspLifecycle, StopJoinsAnEstablishedIdleHandshakeAndAllowsRepeatedRestart) {
-    auto stream = rtspAddSession("live");
+    auto stream = rtspAddStream("live");
     ASSERT_NE(nullptr, stream);
-    ASSERT_EQ(0, sessionAddVideo(stream, VIDEO_H264));
+    ASSERT_EQ(0, rtspStreamAddVideo(stream, VIDEO_H264));
     int port = findUnusedPort();
     ASSERT_GT(port, 0);
     auto url = "rtsp://127.0.0.1:" + std::to_string(port) + "/live";

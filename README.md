@@ -38,5 +38,8 @@ threading, migration and current singleton limitations, and the
 
 The former file-server configuration and `rtspConfigSession` API were removed.
 Rebuild the library when updating an existing integration.
+Use `rtspAddStream` and `rtspDelStream` to register and delete media streams.
+Use the `rtspStream*` functions to configure tracks, submit frames, and query statistics.
+Update callers and the shared library together.
 
 MD5 implementation: https://github.com/talent518/md5

@@ -18,7 +18,7 @@
 #define H264_NAL_AUD            9
 const char *file;
 int run_flag = 1;
-void *context;
+RtspStream *stream;
 static int startCode3(uint8_t *buffer, int len){
     if(len < 3){
         return 0;
@@ -134,10 +134,10 @@ void *sendDataThd(void *arg){
         }
         {
             RtspMediaFrame rtsp_frame = { frame, frame_size, getTimeMs() * 1000ULL };
-            ret = sessionSendVideoFrame(context, &rtsp_frame);
+            ret = rtspStreamSendVideoFrame(stream, &rtsp_frame);
         }
         if(ret < 0){
-            printf("sessionSendVideoFrame error\n");
+            printf("rtspStreamSendVideoFrame error\n");
         }
     }
     if(frame){
@@ -159,14 +159,14 @@ int main(int argc, char *argv[])
         return -1;
     }
     // add custom session
-    context = rtspAddSession("live");
-    if(context == NULL){
-        printf("rtspAddSession error\n");
+    stream = rtspAddStream("live");
+    if(stream == NULL){
+        printf("rtspAddStream error\n");
         return -1;
     }
-    ret = sessionAddVideo(context, VIDEO_H264);
+    ret = rtspStreamAddVideo(stream, VIDEO_H264);
     if(ret < 0){
-        printf("sessionAddVideo error\n");
+        printf("rtspStreamAddVideo error\n");
         return -1;
     }
     printf("rtsp://%s:%d/live\n", SERVER_IP, SERVER_PORT);
@@ -183,7 +183,7 @@ int main(int argc, char *argv[])
     }
     run_flag = 0;
     rtspStopServer();
-    rtspDelSession(context);
+    rtspDelStream(stream);
     rtspModuleDel();
     return 0;
 }

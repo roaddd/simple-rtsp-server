@@ -15,7 +15,7 @@
 static mthread_t event_thd;
 static int io_ready;
 
-static struct rtsp_stream *streams[STREAM_MAX]; // Session array, dynamically add and delete
+static RtspStream *streams[STREAM_MAX]; /* 注册媒体流列表。 */
 static mthread_mutex_t stream_registry_lock;
 /* 锁顺序为注册表锁、流锁；持锁期间不得等待套接字就绪。 */
 
@@ -162,76 +162,41 @@ static int maybeSendRtcpSenderReport(struct clientinfo_st *clientinfo, int media
     rtcp_ctx->last_sr_time_ms = rtcp_info->wallclock_ms;
     return 0;
 }
-static int eventAdd(int events, struct clientinfo_st *ev){
-    if (ev->sd == INVALID_SOCKET)
-        return -1;
-    // media
-    if(ev->transport == RTP_OVER_TCP){
-        event_data_ptr_t *event_data = (event_data_ptr_t *)malloc(sizeof(event_data_ptr_t));
-        ev->event_data[0] = event_data;
-        event_data->user_data = (void *)ev;
-        event_data->fd = ev->sd;
-        event_data->fd_type = FD_TYPE_TCP;
-        socketOutboxSetOwner(ev->sd, event_data);
-        ev->events = events | EVENT_IN; // client heartbeat(rtsp)
-        if(addEvent(ev->events, event_data) < 0){
+/**
+ * @brief 注册客户端的控制及媒体套接字。
+ * @note 调用者持有派发锁。仅保存注册成功的事件，便于失败时统一回滚。
+ */
+static int eventAdd(int events, struct clientinfo_st *client) {
+    const struct {
+        socket_t fd;
+        int type;
+        int mask;
+    } sources[] = {
+        {client->sd, FD_TYPE_TCP, events | EVENT_IN},
+        {client->udp_sd_rtp, FD_TYPE_UDP_RTP, events},
+        {client->udp_sd_rtcp, FD_TYPE_UDP_RTCP, EVENT_IN},
+        {client->udp_sd_rtp_1, FD_TYPE_UDP_RTP, events},
+        {client->udp_sd_rtcp_1, FD_TYPE_UDP_RTCP, EVENT_IN},
+    };
+    client->events = sources[0].mask;
+    for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); ++i) {
+        if (sources[i].fd == INVALID_SOCKET) {
+            continue;
+        }
+        event_data_ptr_t *event_data = calloc(1, sizeof(*event_data));
+        if (event_data == NULL) {
             return -1;
         }
-    }
-    else{
-        // Monitor client TCP connections and handle client shutdown events
-        event_data_ptr_t *event_data = (event_data_ptr_t *)malloc(sizeof(event_data_ptr_t));
-        ev->event_data[0] = event_data;
-        event_data->user_data = (void *)ev;
-        event_data->fd = ev->sd;
-        event_data->fd_type = FD_TYPE_TCP;
-        socketOutboxSetOwner(ev->sd, event_data);
-        ev->events = events | EVENT_IN; // client heartbeat(rtsp)
-        if(addEvent(ev->events, event_data) < 0){
+        event_data->user_data = client;
+        event_data->fd = sources[i].fd;
+        event_data->fd_type = sources[i].type;
+        if (addEvent(sources[i].mask, event_data) < 0) {
+            free(event_data);
             return -1;
         }
-
-        if (ev->udp_sd_rtp != INVALID_SOCKET){ // video
-            event_data_ptr_t *event_data = (event_data_ptr_t *)malloc(sizeof(event_data_ptr_t));
-            ev->event_data[1] = event_data;
-            event_data->user_data = (void *)ev;
-            event_data->fd = ev->udp_sd_rtp;
-            event_data->fd_type = FD_TYPE_UDP_RTP;
-            ev->events = events;
-            if(addEvent(ev->events, event_data) < 0){
-                return -1;
-            }
-        }
-        if (ev->udp_sd_rtcp != INVALID_SOCKET){ // video rtcp
-            event_data_ptr_t *event_data = (event_data_ptr_t *)malloc(sizeof(event_data_ptr_t));
-            ev->event_data[2] = event_data;
-            event_data->user_data = (void *)ev;
-            event_data->fd = ev->udp_sd_rtcp;
-            event_data->fd_type = FD_TYPE_UDP_RTCP;
-            if(addEvent(EVENT_IN, event_data) < 0){
-                return -1;
-            }
-        }
-        if(ev->udp_sd_rtp_1 != INVALID_SOCKET){ // audio
-            event_data_ptr_t *event_data = (event_data_ptr_t *)malloc(sizeof(event_data_ptr_t));
-            ev->event_data[3] = event_data;
-            event_data->user_data = (void *)ev;
-            event_data->fd = ev->udp_sd_rtp_1;
-            event_data->fd_type = FD_TYPE_UDP_RTP;
-            ev->events = events;
-            if(addEvent(ev->events, event_data) < 0){
-                return -1;
-            }
-        }
-        if(ev->udp_sd_rtcp_1 != INVALID_SOCKET){ // audio rtcp
-            event_data_ptr_t *event_data = (event_data_ptr_t *)malloc(sizeof(event_data_ptr_t));
-            ev->event_data[4] = event_data;
-            event_data->user_data = (void *)ev;
-            event_data->fd = ev->udp_sd_rtcp_1;
-            event_data->fd_type = FD_TYPE_UDP_RTCP;
-            if(addEvent(EVENT_IN, event_data) < 0){
-                return -1;
-            }
+        client->event_data[i] = event_data;
+        if (i == 0) {
+            socketOutboxSetOwner(client->sd, event_data);
         }
     }
     return 0;
@@ -363,11 +328,11 @@ static int handleCmd_405(char *result, int cseq){
  * @param {char} *result
  * @param {rtsp_request_message_st} *request_message
  * @param {int} cseq
- * @param {char} *session
+ * @param session_id 请求中的 RTSP 客户端会话标识。
  * @param {int} *need_close
  * @return {*}
  */
-static int dispatchRtspControl(char *result, struct rtsp_request_message_st *request_message, int cseq, char *session, int *need_close){
+static int dispatchRtspControl(char *result, struct rtsp_request_message_st *request_message, int cseq, char *session_id, int *need_close){
     if(result == NULL || request_message == NULL || need_close == NULL){
         return -1;
     }
@@ -377,11 +342,11 @@ static int dispatchRtspControl(char *result, struct rtsp_request_message_st *req
         return handleCmd_OPTIONS(result, cseq);
     }
     if(strcmp(request_message->method, "GET_PARAMETER") == 0 || strcmp(request_message->method, "SET_PARAMETER") == 0 || strcmp(request_message->method, "PLAY") == 0 || strcmp(request_message->method, "PAUSE") == 0){
-        return handleCmd_General(result, cseq, session);
+        return handleCmd_General(result, cseq, session_id);
     }
     if(strcmp(request_message->method, "TEARDOWN") == 0){
         *need_close = 1;
-        return handleCmd_General(result, cseq, session);
+        return handleCmd_General(result, cseq, session_id);
     }
     return handleCmd_405(result, cseq);
 }
@@ -492,7 +457,7 @@ static int handleClientIoData(event_data_ptr_t *event_data){
             int parse_used;
             int need_close = 0;
             char *CSeq;
-            char *Session;
+            char *session_id;
             int cseq;
 
             // RTSP header 尚未完整到达时先保留缓存，等待后续数据。
@@ -520,8 +485,8 @@ static int handleClientIoData(event_data_ptr_t *event_data){
                 handleCmd_400(buffer_send, cseq);
             }
             else{
-                Session = findValueByKey(&request_message, "Session");
-                if(dispatchRtspControl(buffer_send, &request_message, cseq, Session, &need_close) < 0){
+                session_id = findValueByKey(&request_message, "Session");
+                if(dispatchRtspControl(buffer_send, &request_message, cseq, session_id, &need_close) < 0){
                     return -1;
                 }
             }
@@ -539,9 +504,9 @@ static int handleClientIoData(event_data_ptr_t *event_data){
             clientinfo->buffer[clientinfo->len] = 0;
 
             if(need_close){
-                mthread_mutex_lock(&clientinfo->session->mut);
+                mthread_mutex_lock(&clientinfo->stream->mut);
                 clientinfo->playflag = 0;
-                mthread_mutex_unlock(&clientinfo->session->mut);
+                mthread_mutex_unlock(&clientinfo->stream->mut);
                 /* 先禁止新媒体入队，再等待已入队的 TEARDOWN 回复发送完毕。 */
                 socketOutboxCloseAfterDrain(clientinfo->sd);
                 return 0;
@@ -564,27 +529,28 @@ static int eventDel(struct clientinfo_st *ev)
         LOG_ERROR("[CLIENT_EVENT_DEL] clientinfo is null");
         return -1;
     }
-    LOG_WARN("[CLIENT_EVENT_DEL] begin client name=%s client=%p session=%p sd=%d udp_rtp=%d udp_rtcp=%d udp_rtp_1=%d udp_rtcp_1=%d",
-             ev->session->stream_path, ev, ev->session, ev->sd, ev->udp_sd_rtp,
+    LOG_WARN("[CLIENT_EVENT_DEL] begin client name=%s client=%p stream=%p sd=%d udp_rtp=%d udp_rtcp=%d udp_rtp_1=%d udp_rtcp_1=%d",
+             ev->stream->stream_path, ev, ev->stream, ev->sd, ev->udp_sd_rtp,
              ev->udp_sd_rtcp, ev->udp_sd_rtp_1, ev->udp_sd_rtcp_1);
     if(ev->sd == INVALID_SOCKET){
-        LOG_WARN("[CLIENT_EVENT_DEL] skip invalid tcp sd client name=%s session=%p", ev->session->stream_path, ev->session);
+        LOG_WARN("[CLIENT_EVENT_DEL] skip invalid tcp sd client name=%s stream=%p", ev->stream->stream_path, ev->stream);
         return -1;
     }
+    int result = 0;
     for(int i = 0; i < sizeof(ev->event_data) / sizeof(ev->event_data[0]); i++){
         if(ev->event_data[i] != NULL){
             LOG_WARN("[CLIENT_EVENT_DEL] del slot=%d event_data=%p fd=%d fd_type=%d events=0x%x user_data=%p client name=%s",
                      i, ev->event_data[i], ev->event_data[i]->fd, ev->event_data[i]->fd_type,
-                     ev->event_data[i]->events, ev->event_data[i]->user_data, ev->session->stream_path);
+                     ev->event_data[i]->events, ev->event_data[i]->user_data, ev->stream->stream_path);
             if(delEvent(ev->event_data[i]) < 0){
                 LOG_ERROR("[CLIENT_EVENT_DEL] del failed slot=%d event_data=%p client name=%s",
-                          i, ev->event_data[i], ev->session->stream_path);
-                return -1;
+                          i, ev->event_data[i], ev->stream->stream_path);
+                result = -1;
             }
         }
     }
-    LOG_WARN("[CLIENT_EVENT_DEL] end client name=%s session=%p", ev->session->stream_path, ev->session);
-    return 0;
+    LOG_WARN("[CLIENT_EVENT_DEL] end client name=%s stream=%p", ev->stream->stream_path, ev->stream);
+    return result;
 }
 static int delClient(event_data_ptr_t *event_data){
     if(event_data == NULL){
@@ -596,14 +562,14 @@ static int delClient(event_data_ptr_t *event_data){
     struct clientinfo_st *clientinfo = (struct clientinfo_st *)event_data->user_data;
     if(clientinfo == NULL || clientinfo->sd == INVALID_SOCKET){
         LOG_WARN("[CLIENT_DEL] invalid client event_data=%p client name=%s",
-                 event_data, clientinfo ? clientinfo->session->stream_path : "unknown");
+                 event_data, clientinfo ? clientinfo->stream->stream_path : "unknown");
         return -1;
     }
-    LOG_WARN("[CLIENT_DEL] client found client name=%s session=%p sd=%d session_count=%d",
-             clientinfo->session->stream_path, clientinfo->session, clientinfo->sd,
-             clientinfo->session ? clientinfo->session->count : -1);
+    LOG_WARN("[CLIENT_DEL] client found client name=%s stream=%p sd=%d stream_count=%d",
+             clientinfo->stream->stream_path, clientinfo->stream, clientinfo->sd,
+             clientinfo->stream ? clientinfo->stream->count : -1);
     if(eventDel(clientinfo) < 0){ // Delete all listening sockets(TCP/UDP)，下次epoll_wait就不会再触发这个客户的事件了
-        LOG_ERROR("[CLIENT_DEL] eventDel failed client name=%s event_data=%p", clientinfo->session->stream_path, event_data);
+        LOG_ERROR("[CLIENT_DEL] eventDel failed client name=%s event_data=%p", clientinfo->stream->stream_path, event_data);
         return -1;
     }
 
@@ -611,19 +577,19 @@ static int delClient(event_data_ptr_t *event_data){
     LOG_INFO("client:%d offline\n", clientinfo->sd);
 #endif
 
-    struct rtsp_stream *session = clientinfo->session;
+    RtspStream *stream = clientinfo->stream;
     int count = 0;
 
-    LOG_WARN("[CLIENT_DEL] clearClient begin client name=%s tcp socketfd=%d", session->stream_path, clientinfo->sd);
+    LOG_WARN("[CLIENT_DEL] clearClient begin client name=%s tcp socketfd=%d", stream->stream_path, clientinfo->sd);
 
-    mthread_mutex_lock(&clientinfo->session->mut);
+    mthread_mutex_lock(&clientinfo->stream->mut);
     clearClient(clientinfo);
-    session->count--;
-    count = session->count;
-    mthread_mutex_unlock(&clientinfo->session->mut);
+    stream->count--;
+    count = stream->count;
+    mthread_mutex_unlock(&clientinfo->stream->mut);
 
-    LOG_WARN("[CLIENT_DEL] clearClient end client name=%s session=%p session_count=%d",
-             session->stream_path, session, count);
+    LOG_WARN("[CLIENT_DEL] clearClient end client name=%s stream=%p stream_count=%d",
+             stream->stream_path, stream, count);
     /*Change the total number of customer connections*/
     mthread_mutex_lock(&mut_clientcount);
     sum_client--;
@@ -631,18 +597,19 @@ static int delClient(event_data_ptr_t *event_data){
     LOG_INFO("sum_client:%d\n", sum_client);
 #endif
     mthread_mutex_unlock(&mut_clientcount);
-    LOG_WARN("[CLIENT_DEL] end client name=%s session=%p count=%d sum_client=%d",
-             session->stream_path, session, count, sum_client);
+    LOG_WARN("[CLIENT_DEL] end client name=%s stream=%p count=%d sum_client=%d",
+             stream->stream_path, stream, count, sum_client);
     return 0;
 }
-static int get_free_clientinfo(int pos)
+/** @brief 查找流内可复用的客户端槽位，调用者持有流锁。 */
+static struct clientinfo_st *findFreeClient(struct rtsp_stream *stream)
 {
     for(int i = 0; i < CLIENTMAX; i++){
-        if(streams[pos]->clientinfo[i].sd == INVALID_SOCKET){
-            return i;
+        if(stream->clientinfo[i].sd == INVALID_SOCKET){
+            return &stream->clientinfo[i];
         }
     }
-    return -1;
+    return NULL;
 }
 
 
@@ -693,17 +660,17 @@ void stopSessionIo(void)
     /* 握手线程和事件线程均已退出，现在可以确定性地回收连接资源。 */
     mthread_mutex_lock(&stream_registry_lock);
     for (int i = 0; i < STREAM_MAX; ++i) {
-        struct rtsp_stream *session = streams[i];
-        if (!session) continue;
-        mthread_mutex_lock(&session->mut);
+        RtspStream *stream = streams[i];
+        if (!stream) continue;
+        mthread_mutex_lock(&stream->mut);
         for (int j = 0; j < CLIENTMAX; ++j) {
-            if (session->clientinfo[j].sd != INVALID_SOCKET) {
-                eventDel(&session->clientinfo[j]);
-                clearClient(&session->clientinfo[j]);
+            if (stream->clientinfo[j].sd != INVALID_SOCKET) {
+                eventDel(&stream->clientinfo[j]);
+                clearClient(&stream->clientinfo[j]);
             }
         }
-        session->count = 0;
-        mthread_mutex_unlock(&session->mut);
+        stream->count = 0;
+        mthread_mutex_unlock(&stream->mut);
     }
     sum_client = 0;
     mthread_mutex_unlock(&stream_registry_lock);
@@ -719,7 +686,7 @@ void moduleDel()
     stopSessionIo();
     for (int i = 0; i < STREAM_MAX; ++i) {
         if (!streams[i]) continue;
-        delCustomSession(streams[i]);
+        deleteStream(streams[i]);
     }
     mthread_mutex_destroy(&stream_registry_lock);
     mthread_mutex_destroy(&mut_clientcount);
@@ -727,9 +694,9 @@ void moduleDel()
     socketDestroy();
     return;
 }
-int initClient(struct rtsp_stream *session, struct clientinfo_st *clientinfo)
+int initClient(RtspStream *stream, struct clientinfo_st *clientinfo)
 {
-    if(session == NULL || clientinfo == NULL){
+    if(stream == NULL || clientinfo == NULL){
         return -1;
     }
     clientinfo->sd = INVALID_SOCKET;
@@ -754,7 +721,7 @@ int initClient(struct rtsp_stream *session, struct clientinfo_st *clientinfo)
 
     clientinfo->send_call_back = NULL;
     clientinfo->events = -1;
-    clientinfo->session = session;
+    clientinfo->stream = stream;
 
     clientinfo->rtp_packet = NULL;
     clientinfo->rtp_packet_1 = NULL;
@@ -783,31 +750,31 @@ int clearClient(struct clientinfo_st *clientinfo)
     if (clientinfo->sd == INVALID_SOCKET && !clientinfo->rtp_packet &&
         !clientinfo->rtp_packet_1)
         return 0;
-    LOG_WARN("[CLIENT_CLEAR] begin client name=%s session=%p sd=%d udp_rtp=%d udp_rtcp=%d udp_rtp_1=%d udp_rtcp_1=%d",
-             clientinfo->session->stream_path, clientinfo->session, clientinfo->sd, clientinfo->udp_sd_rtp,
+    LOG_WARN("[CLIENT_CLEAR] begin client name=%s stream=%p sd=%d udp_rtp=%d udp_rtcp=%d udp_rtp_1=%d udp_rtcp_1=%d",
+             clientinfo->stream->stream_path, clientinfo->stream, clientinfo->sd, clientinfo->udp_sd_rtp,
              clientinfo->udp_sd_rtcp, clientinfo->udp_sd_rtp_1, clientinfo->udp_sd_rtcp_1);
     if(clientinfo->sd != INVALID_SOCKET){
-        LOG_INFO("[CLIENT_CLEAR] close tcp fd=%d client name=%s", clientinfo->sd, clientinfo->session->stream_path);
+        LOG_INFO("[CLIENT_CLEAR] close tcp fd=%d client name=%s", clientinfo->sd, clientinfo->stream->stream_path);
         closeSocket(clientinfo->sd);
         clientinfo->sd = INVALID_SOCKET;
     }
     if(clientinfo->udp_sd_rtp != INVALID_SOCKET){
-        LOG_INFO("[CLIENT_CLEAR] close video_rtp fd=%d client name=%s", clientinfo->udp_sd_rtp, clientinfo->session->stream_path);
+        LOG_INFO("[CLIENT_CLEAR] close video_rtp fd=%d client name=%s", clientinfo->udp_sd_rtp, clientinfo->stream->stream_path);
         closeSocket(clientinfo->udp_sd_rtp);
         clientinfo->udp_sd_rtp = INVALID_SOCKET;
     }
     if(clientinfo->udp_sd_rtcp != INVALID_SOCKET){
-        LOG_INFO("[CLIENT_CLEAR] close video_rtcp fd=%d client name=%s", clientinfo->udp_sd_rtcp, clientinfo->session->stream_path);
+        LOG_INFO("[CLIENT_CLEAR] close video_rtcp fd=%d client name=%s", clientinfo->udp_sd_rtcp, clientinfo->stream->stream_path);
         closeSocket(clientinfo->udp_sd_rtcp);
         clientinfo->udp_sd_rtcp = INVALID_SOCKET;
     }
     if(clientinfo->udp_sd_rtp_1 != INVALID_SOCKET){
-        LOG_INFO("[CLIENT_CLEAR] close audio_rtp fd=%d client name=%s", clientinfo->udp_sd_rtp_1, clientinfo->session->stream_path);
+        LOG_INFO("[CLIENT_CLEAR] close audio_rtp fd=%d client name=%s", clientinfo->udp_sd_rtp_1, clientinfo->stream->stream_path);
         closeSocket(clientinfo->udp_sd_rtp_1);
         clientinfo->udp_sd_rtp_1 = INVALID_SOCKET;
     }
     if(clientinfo->udp_sd_rtcp_1 != INVALID_SOCKET){
-        LOG_INFO("[CLIENT_CLEAR] close audio_rtcp fd=%d client name=%s", clientinfo->udp_sd_rtcp_1, clientinfo->session->stream_path);
+        LOG_INFO("[CLIENT_CLEAR] close audio_rtcp fd=%d client name=%s", clientinfo->udp_sd_rtcp_1, clientinfo->stream->stream_path);
         closeSocket(clientinfo->udp_sd_rtcp_1);
         clientinfo->udp_sd_rtcp_1 = INVALID_SOCKET;
     }
@@ -816,13 +783,13 @@ int clearClient(struct clientinfo_st *clientinfo)
             LOG_WARN("[CLIENT_CLEAR] free event slot=%d event_data=%p fd=%d fd_type=%d events=0x%x user_data=%p client name=%s",
                      i, clientinfo->event_data[i], clientinfo->event_data[i]->fd,
                      clientinfo->event_data[i]->fd_type, clientinfo->event_data[i]->events,
-                     clientinfo->event_data[i]->user_data, clientinfo->session->stream_path);
+                     clientinfo->event_data[i]->user_data, clientinfo->stream->stream_path);
             /* event loop 可能仍在处理本轮事件快照，event_data 交给 event 层延迟释放。 */
             retireEventData(clientinfo->event_data[i]);
             clientinfo->event_data[i] = NULL;
         }
     }
-    LOG_WARN("[CLIENT_CLEAR] reset client fields client name=%s session=%p", clientinfo->session->stream_path, clientinfo->session);
+    LOG_WARN("[CLIENT_CLEAR] reset client fields client name=%s stream=%p", clientinfo->stream->stream_path, clientinfo->stream);
     memset(clientinfo->client_ip, 0, sizeof(clientinfo->client_ip));
     clientinfo->client_rtp_port = -1;
     clientinfo->client_rtcp_port = -1;
@@ -837,7 +804,7 @@ int clearClient(struct clientinfo_st *clientinfo)
 
     clientinfo->send_call_back = NULL;
     clientinfo->events = -1;
-    // clientinfo->session=NULL;
+    // clientinfo->stream=NULL;
 
     if(clientinfo->rtp_packet != NULL){
         free(clientinfo->rtp_packet);
@@ -877,6 +844,19 @@ int createClient(struct clientinfo_st *clientinfo,
     if((clientinfo == NULL) || (client_sock_fd == INVALID_SOCKET)){
         return -1;
     }
+
+    /* 在接管套接字前准备缓冲，失败时仍由握手线程关闭连接。 */
+    struct RtpPacket *video_packet = malloc(VIDEO_DATA_MAX_SIZE);
+    struct RtpPacket *audio_packet = malloc(VIDEO_DATA_MAX_SIZE);
+    struct rtp_tcp_header *tcp_header = malloc(sizeof(*tcp_header));
+    if (video_packet == NULL || audio_packet == NULL || tcp_header == NULL ||
+        socketOutboxAttach(client_sock_fd) < 0) {
+        free(video_packet);
+        free(audio_packet);
+        free(tcp_header);
+        return -1;
+    }
+
     clientinfo->sd = client_sock_fd;
     if(ture_of_tcp == 1){
         clientinfo->transport = RTP_OVER_TCP;
@@ -899,27 +879,26 @@ int createClient(struct clientinfo_st *clientinfo,
         clientinfo->client_rtcp_port_1 = client_rtcp_port_1;
     }
     // video
-    clientinfo->rtp_packet = (struct RtpPacket *)malloc(VIDEO_DATA_MAX_SIZE);
+    clientinfo->rtp_packet = video_packet;
     video_ssrc = generateSsrc(client_sock_fd, clientinfo);
     rtpHeaderInit(clientinfo->rtp_packet, 0, 0, 0, RTP_VESION, RTP_PAYLOAD_TYPE_H26X, 0, 0, 0, video_ssrc);
     // audio
-    clientinfo->rtp_packet_1 = (struct RtpPacket *)malloc(VIDEO_DATA_MAX_SIZE);
-    audio_ssrc = generateSsrc(client_sock_fd, clientinfo->session);
+    clientinfo->rtp_packet_1 = audio_packet;
+    audio_ssrc = generateSsrc(client_sock_fd, clientinfo->stream);
     if(audio_ssrc == video_ssrc){
         audio_ssrc ^= 0x5A5A5A5AU;
         if(audio_ssrc == 0){
             audio_ssrc = 0x2468ACE1U;
         }
     }
-    rtpHeaderInit(clientinfo->rtp_packet_1, 0, 0, 0, RTP_VESION, getSessionAudioType(clientinfo->session) == AUDIO_AAC ? RTP_PAYLOAD_TYPE_AAC : RTP_PAYLOAD_TYPE_PCMA, 0, 0, 0, audio_ssrc);
+    rtpHeaderInit(clientinfo->rtp_packet_1, 0, 0, 0, RTP_VESION, getStreamAudioType(clientinfo->stream) == AUDIO_AAC ? RTP_PAYLOAD_TYPE_AAC : RTP_PAYLOAD_TYPE_PCMA, 0, 0, 0, audio_ssrc);
 
-    clientinfo->tcp_header = malloc(sizeof(struct rtp_tcp_header));
+    clientinfo->tcp_header = tcp_header;
     rtpPacerSetRate(&clientinfo->video_pacer,
-                    clientinfo->session->video_pacer_mode == RTSP_VIDEO_PACER_ENABLED ?
-                        clientinfo->session->video_pacing_rate_bps :
+                    clientinfo->stream->video_pacer_mode == RTSP_VIDEO_PACER_ENABLED ?
+                        clientinfo->stream->video_pacing_rate_bps :
                         0);
 
-    if (socketOutboxAttach(client_sock_fd) < 0) return -1;
     socket_t udp[] = {server_rtp_fd, server_rtcp_fd, server_rtp_fd_1, server_rtcp_fd_1};
     for (size_t i = 0; i < sizeof(udp) / sizeof(udp[0]); ++i)
         if (udp[i] != INVALID_SOCKET) setNonBlock(udp[i]);
@@ -930,12 +909,12 @@ int createClient(struct clientinfo_st *clientinfo,
 static int sendMediaFrameToClient(struct clientinfo_st *clientinfo, char *ptr, int ptr_len, int type, uint64_t pts_us){
     int ret = 0;
     struct RtcpPacketInfo rtcp_info;
-    enum VIDEO_e video_type = getSessionVideoType(clientinfo->session);
+    enum VIDEO_e video_type = getStreamVideoType(clientinfo->stream);
     int sample_rate;
     int channels;
     int profile;
-    ret = getSessionAudioInfo(clientinfo->session, &sample_rate, &channels, &profile);
-    enum AUDIO_e audio_type = getSessionAudioType(clientinfo->session);
+    ret = getStreamAudioInfo(clientinfo->stream, &sample_rate, &channels, &profile);
+    enum AUDIO_e audio_type = getStreamAudioType(clientinfo->stream);
     if(type == VIDEO){
         static uint64_t last_video_pts_us = 0;
         static uint32_t last_video_rtp_ts = 0;
@@ -1019,13 +998,12 @@ static int sendMediaFrameToClient(struct clientinfo_st *clientinfo, char *ptr, i
  * @brief 注册一个具有独占句柄的媒体流。
  * @note 路径只作为路由键；拒绝空路径、协议分隔符、重复路径和容量耗尽，并在发布到注册表前完成内存初始化。
  */
-void* addCustomSession(const char* session_name){
-    if(session_name == NULL || session_name[0] == '\0' || session_name[0] == '/' ||
-       strlen(session_name) >= 100 || strpbrk(session_name, " \t\r\n?#")){
+RtspStream *registerStream(const char *stream_path, RtspStreamPlayCallback callback, void *userdata) {
+    if(stream_path == NULL || stream_path[0] == '\0' || stream_path[0] == '/' ||
+       strlen(stream_path) >= 100 || strpbrk(stream_path, " \t\r\n?#")){
         return NULL;
     }
     int min_free_pos = STREAM_MAX;
-    const char *stream_path = session_name;
     /* 重复流路径不共享裸指针，保证注册句柄只有一个明确所有者。 */
     mthread_mutex_lock(&stream_registry_lock);
     for(int i = 0; i < STREAM_MAX; i++){
@@ -1040,60 +1018,74 @@ void* addCustomSession(const char* session_name){
         }
     }
     if (min_free_pos == STREAM_MAX) { mthread_mutex_unlock(&stream_registry_lock); return NULL; }
-    struct rtsp_stream *session;
-    session = calloc(1, sizeof(struct rtsp_stream));
-    if (!session) { mthread_mutex_unlock(&stream_registry_lock); return NULL; }
-    session->audio_type = AUDIO_NONE;
-    session->video_type = VIDEO_NONE;
+    RtspStream *stream;
+    stream = calloc(1, sizeof(struct rtsp_stream));
+    if (!stream) { mthread_mutex_unlock(&stream_registry_lock); return NULL; }
+    stream->audio_type = AUDIO_NONE;
+    stream->video_type = VIDEO_NONE;
 
-    session->stream_path = malloc(strlen(stream_path) + 1);
-    if (!session->stream_path) { free(session); mthread_mutex_unlock(&stream_registry_lock); return NULL; }
-    memset(session->stream_path, 0, strlen(stream_path) + 1);
-    memcpy(session->stream_path, stream_path, strlen(stream_path));
+    stream->stream_path = malloc(strlen(stream_path) + 1);
+    if (!stream->stream_path) { free(stream); mthread_mutex_unlock(&stream_registry_lock); return NULL; }
+    memset(stream->stream_path, 0, strlen(stream_path) + 1);
+    memcpy(stream->stream_path, stream_path, strlen(stream_path));
 #ifdef SESSION_DEBUG
-    printf("addCustomSession:%s\n", session->stream_path);
+    printf("registerStream:%s\n", stream->stream_path);
 #endif
-    mthread_mutex_init(&session->mut, NULL);
-    session->count = 0;
+    if (mthread_mutex_init(&stream->mut, NULL) != 0) {
+        free(stream->stream_path);
+        free(stream);
+        mthread_mutex_unlock(&stream_registry_lock);
+        return NULL;
+    }
+    if (mthread_cond_init(&stream->play_callbacks_idle) != 0) {
+        mthread_mutex_destroy(&stream->mut);
+        free(stream->stream_path);
+        free(stream);
+        mthread_mutex_unlock(&stream_registry_lock);
+        return NULL;
+    }
+    stream->play_callback = callback;
+    stream->play_userdata = userdata;
 
-    streams[min_free_pos] = session;
-    session->pos = min_free_pos;
+    streams[min_free_pos] = stream;
+    stream->pos = min_free_pos;
     for(int j = 0; j < CLIENTMAX; j++){
         initClient(streams[min_free_pos], &streams[min_free_pos]->clientinfo[j]);
     }
     mthread_mutex_unlock(&stream_registry_lock);
-    return session;
+    return stream;
 }
 /**
  * @brief 从注册表移除流并释放其全部客户端。
  * @note 外部删除先取得事件派发锁，随后按注册表锁、流锁的顺序回收对象。
  */
-static int delAndFreeSession(struct rtsp_stream *session){
-    if(session == NULL){
+static int freeStream(RtspStream *stream){
+    if(stream == NULL){
         return -1;
     }
     int client_num = 0;
     mthread_mutex_lock(&stream_registry_lock);
 #ifdef SESSION_DEBUG
-    printf("delAndFreeSession:%s\n", session->stream_path);
+    printf("freeStream:%s\n", stream->stream_path);
 #endif
-    mthread_mutex_lock(&session->mut);
+    mthread_mutex_lock(&stream->mut);
     for(int i = 0; i < CLIENTMAX; i++){
-        if(session->clientinfo[i].sd != INVALID_SOCKET){
+        if(stream->clientinfo[i].sd != INVALID_SOCKET){
             client_num++;
-            eventDel(&session->clientinfo[i]);
+            eventDel(&stream->clientinfo[i]);
         }
-        clearClient(&session->clientinfo[i]);
+        clearClient(&stream->clientinfo[i]);
     }
 
-    if(session->stream_path){
-        free(session->stream_path);
-        session->stream_path = NULL;
+    if(stream->stream_path){
+        free(stream->stream_path);
+        stream->stream_path = NULL;
     }
-    mthread_mutex_unlock(&session->mut);
-    mthread_mutex_destroy(&session->mut);
-    streams[session->pos] = NULL;
-    free(session);
+    mthread_mutex_unlock(&stream->mut);
+    mthread_cond_destroy(&stream->play_callbacks_idle);
+    mthread_mutex_destroy(&stream->mut);
+    streams[stream->pos] = NULL;
+    free(stream);
     mthread_mutex_unlock(&stream_registry_lock);
 
     mthread_mutex_lock(&mut_clientcount);
@@ -1109,48 +1101,52 @@ static int delAndFreeSession(struct rtsp_stream *session){
  * @brief 在事件派发保护下删除指定媒体流。
  * @note 调用者须先停止该流的送帧；不得从持有派发锁的协议回调中再次调用。
  */
-void delCustomSession(void *context){
-    if(context == NULL){
+void deleteStream(RtspStream *stream){
+    if(stream == NULL){
         return;
     }
-    struct rtsp_stream *session = (struct rtsp_stream *)context;
+    /* 先取消新通知并等待已开始的回调；等待时不持有注册表锁或派发锁。 */
+    mthread_mutex_lock(&stream->mut);
+    stream->play_callback = NULL;
+    while (stream->play_callbacks_in_flight != 0) {
+        mthread_cond_wait(&stream->play_callbacks_idle, &stream->mut);
+    }
+    mthread_mutex_unlock(&stream->mut);
+
     if (io_ready) lockEventDispatch();
-    delAndFreeSession(session);
+    freeStream(stream);
     if (io_ready) unlockEventDispatch();
     return;
 }
-int addVideo(void *context, enum VIDEO_e type){
-    if(context == NULL){
+int addVideo(RtspStream *stream, enum VIDEO_e type){
+    if(stream == NULL){
         return -1;
     }
-    struct rtsp_stream *session = (struct rtsp_stream *)context;
-    session->video_type = type;
+    stream->video_type = type;
     return 0;
 }
 
-int addAudio(void *context, enum AUDIO_e type, int profile, int sample_rate, int channels){
-    if(context == NULL){
+int addAudio(RtspStream *stream, enum AUDIO_e type, int profile, int sample_rate, int channels){
+    if(stream == NULL){
         return -1;
     }
-    struct rtsp_stream *session = (struct rtsp_stream *)context;
-    session->audio_type = type;
-    session->profile = profile;
-    session->sample_rate = sample_rate;
-    session->channels = channels;
+    stream->audio_type = type;
+    stream->profile = profile;
+    stream->sample_rate = sample_rate;
+    stream->channels = channels;
     return 0;
 }
 
 /*
- * 设置自定义 session 的视频 RTP 包级 pacer。
- * session 只保存开关和实际生效码率；每个客户端维护独立 pacer 发送节奏。
+ * 设置媒体流的视频 RTP 包级 pacer。
+ * 流保存开关和目标码率，每个客户端独立维护发送节奏。
  */
-int setVideoPacer(void *context, RtspVideoPacerMode mode, int pacing_rate_bps){
-    struct rtsp_stream *session = NULL;
+int setVideoPacer(RtspStream *stream, RtspVideoPacerMode mode, int pacing_rate_bps){
     int effective_rate_bps = 0;
     int i = 0;
 
-    if(context == NULL){
-        LOG_ERROR("[rtspServer] setVideoPacer failed, context is NULL");
+    if(stream == NULL){
+        LOG_ERROR("[rtspServer] setVideoPacer failed, stream is NULL");
         return -1;
     }
     if(mode != RTSP_VIDEO_PACER_DISABLED && mode != RTSP_VIDEO_PACER_ENABLED){
@@ -1162,60 +1158,57 @@ int setVideoPacer(void *context, RtspVideoPacerMode mode, int pacing_rate_bps){
         return -1;
     }
 
-    session = (struct rtsp_stream *)context;
     effective_rate_bps = (mode == RTSP_VIDEO_PACER_ENABLED) ? pacing_rate_bps : 0;
-    mthread_mutex_lock(&session->mut);
-    session->video_pacer_mode = mode;
-    session->video_pacing_rate_bps = effective_rate_bps;
+    mthread_mutex_lock(&stream->mut);
+    stream->video_pacer_mode = mode;
+    stream->video_pacing_rate_bps = effective_rate_bps;
     for(i = 0; i < CLIENTMAX; i++){
-        if(session->clientinfo[i].sd != INVALID_SOCKET){
+        if(stream->clientinfo[i].sd != INVALID_SOCKET){
             /*
-             * 每个客户端有独立 pacer 状态。运行期调整 session 目标码率时，
+             * 每个客户端有独立 pacer 状态。运行期调整 stream 目标码率时，
              * 只同步目标码率，不共享发送时间，避免多个客户端互相影响。
              */
-            rtpPacerSetRate(&session->clientinfo[i].video_pacer, effective_rate_bps);
+            rtpPacerSetRate(&stream->clientinfo[i].video_pacer, effective_rate_bps);
         }
     }
-    mthread_mutex_unlock(&session->mut);
+    mthread_mutex_unlock(&stream->mut);
     return 0;
 }
 
 /*
- * 获取指定 session 的视频 RTP pacer 调试统计。
+ * 获取指定媒体流的视频 RTP pacer 调试统计。
  * 只填充前 RTSP_VIDEO_PACER_STATS_MAX_CLIENTS 个活跃客户端，避免 shell 输出过长。
  */
-int getVideoPacerStats(void *context, RtspVideoPacerStats *stats){
-    struct rtsp_stream *session = NULL;
+int getVideoPacerStats(RtspStream *stream, RtspVideoPacerStats *stats){
     RtpPacerStats pacer_stats = {0};
     int i = 0;
     int reported = 0;
 
-    if(context == NULL || stats == NULL){
-        LOG_ERROR("[rtspServer] getVideoPacerStats failed, context=%p stats=%p",
-                  context,
+    if(stream == NULL || stats == NULL){
+        LOG_ERROR("[rtspServer] getVideoPacerStats failed, stream=%p stats=%p",
+                  (void *)stream,
                   (void *)stats);
         return -1;
     }
 
-    session = (struct rtsp_stream *)context;
     memset(stats, 0, sizeof(*stats));
-    mthread_mutex_lock(&session->mut);
-    stats->mode = session->video_pacer_mode;
-    stats->pacing_rate_bps = session->video_pacing_rate_bps;
-    stats->total_client_count = session->count;
+    mthread_mutex_lock(&stream->mut);
+    stats->mode = stream->video_pacer_mode;
+    stats->pacing_rate_bps = stream->video_pacing_rate_bps;
+    stats->total_client_count = stream->count;
     for(i = 0; i < CLIENTMAX && reported < RTSP_VIDEO_PACER_STATS_MAX_CLIENTS; i++){
-        if(session->clientinfo[i].sd == INVALID_SOCKET){
+        if(stream->clientinfo[i].sd == INVALID_SOCKET){
             continue;
         }
         memset(&pacer_stats, 0, sizeof(pacer_stats));
-        rtpPacerGetStats(&session->clientinfo[i].video_pacer, &pacer_stats);
+        rtpPacerGetStats(&stream->clientinfo[i].video_pacer, &pacer_stats);
         stats->clients[reported].in_use = 1;
         snprintf(stats->clients[reported].client_ip,
                  sizeof(stats->clients[reported].client_ip),
                  "%s",
-                 session->clientinfo[i].client_ip);
-        stats->clients[reported].client_rtp_port = session->clientinfo[i].client_rtp_port;
-        stats->clients[reported].transport = session->clientinfo[i].transport;
+                 stream->clientinfo[i].client_ip);
+        stats->clients[reported].client_rtp_port = stream->clientinfo[i].client_rtp_port;
+        stats->clients[reported].transport = stream->clientinfo[i].transport;
         stats->clients[reported].rate_bps = pacer_stats.rate_bps;
         stats->clients[reported].packet_count = pacer_stats.packet_count;
         stats->clients[reported].byte_count = pacer_stats.byte_count;
@@ -1243,7 +1236,7 @@ int getVideoPacerStats(void *context, RtspVideoPacerStats *stats){
         reported++;
     }
     stats->reported_client_count = reported;
-    mthread_mutex_unlock(&session->mut);
+    mthread_mutex_unlock(&stream->mut);
     return 0;
 }
 
@@ -1251,27 +1244,26 @@ int getVideoPacerStats(void *context, RtspVideoPacerStats *stats){
  * @brief 把完整编码视频帧分发到各观看端。
  * @note 流锁内只执行打包和有界复制，不等待套接字可写；单个客户端失败由事件循环独立清理。
  */
-int sendVideoFrame(void *context, const RtspMediaFrame *frame){
+int sendVideoFrame(RtspStream *stream, const RtspMediaFrame *frame){
     /*
      * 上游传入完整编码帧。PTS 必须一直跟随到 RTP 打包阶段，
      * 确保同一帧拆出的所有 RTP 包使用同一个 timestamp。
      */
-    if(context == NULL || frame == NULL || frame->data == NULL || frame->data_len <= 0){
+    if(stream == NULL || frame == NULL || frame->data == NULL || frame->data_len <= 0){
         return -1;
     }
-    struct rtsp_stream *session = (struct rtsp_stream *)context;
     int ret = 0;
-    mthread_mutex_lock(&session->mut);
+    mthread_mutex_lock(&stream->mut);
     for (int i = 0; i < CLIENTMAX; i++){
-        if (session->clientinfo[i].sd != INVALID_SOCKET && session->clientinfo[i].playflag == 1){
-            struct clientinfo_st *clientinfo = &session->clientinfo[i];
+        if (stream->clientinfo[i].sd != INVALID_SOCKET && stream->clientinfo[i].playflag == 1){
+            struct clientinfo_st *clientinfo = &stream->clientinfo[i];
             ret = sendMediaFrameToClient(clientinfo, (char *)frame->data, frame->data_len, VIDEO, frame->pts_us);
             if(ret <= 0){
                 /* 单个观看端发送失败不影响同流其他观看端，事件循环负责清理。 */
             }
         }
     }
-    mthread_mutex_unlock(&session->mut);
+    mthread_mutex_unlock(&stream->mut);
     return 0;
 }
 
@@ -1279,53 +1271,52 @@ int sendVideoFrame(void *context, const RtspMediaFrame *frame){
  * @brief 按输入 PTS 分发编码音频帧。
  * @note 音频 RTP 时钟使用轨道采样率；返回前不会保留上层帧缓冲指针。
  */
-int sendAudioFrame(void *context, const RtspMediaFrame *frame){
+int sendAudioFrame(RtspStream *stream, const RtspMediaFrame *frame){
     /* 音频同样使用上游 PTS；sample_rate 决定 RTP 时钟频率。 */
-    if(context == NULL || frame == NULL || frame->data == NULL || frame->data_len <= 0){
+    if(stream == NULL || frame == NULL || frame->data == NULL || frame->data_len <= 0){
         return -1;
     }
-    struct rtsp_stream *session = (struct rtsp_stream *)context;
     int ret = 0;
-    mthread_mutex_lock(&session->mut);
+    mthread_mutex_lock(&stream->mut);
     for (int i = 0; i < CLIENTMAX; i++){
-        if (session->clientinfo[i].sd != INVALID_SOCKET && session->clientinfo[i].playflag == 1){
-            struct clientinfo_st *clientinfo = &session->clientinfo[i];
+        if (stream->clientinfo[i].sd != INVALID_SOCKET && stream->clientinfo[i].playflag == 1){
+            struct clientinfo_st *clientinfo = &stream->clientinfo[i];
             ret = sendMediaFrameToClient(clientinfo, (char *)frame->data, frame->data_len, AUDIO, frame->pts_us);
             if(ret <= 0){
                 /* 单个观看端发送失败不影响同流其他观看端，事件循环负责清理。 */
             }
         }
     }
-    mthread_mutex_unlock(&session->mut);
+    mthread_mutex_unlock(&stream->mut);
     return 0;
 }
-int getSessionAudioType(struct rtsp_stream *session){
-    if(session == NULL){
+int getStreamAudioType(RtspStream *stream){
+    if(stream == NULL){
         return AUDIO_NONE;
     }
     else{
-        return session->audio_type;
+        return stream->audio_type;
     }
     return AUDIO_NONE;
 }
-int getSessionAudioInfo(struct rtsp_stream *session, int *sample_rate, int *channels, int *profile){
-    if(session == NULL){
+int getStreamAudioInfo(RtspStream *stream, int *sample_rate, int *channels, int *profile){
+    if(stream == NULL){
         return -1;
     }
     else{
-        *sample_rate = session->sample_rate;
-        *channels = session->channels;
-        *profile = session->profile;
+        *sample_rate = stream->sample_rate;
+        *channels = stream->channels;
+        *profile = stream->profile;
     }
     return 0;
 }
 
-int getSessionVideoType(struct rtsp_stream *session){
-    if(session == NULL){
+int getStreamVideoType(RtspStream *stream){
+    if(stream == NULL){
         return VIDEO_NONE;
     }
     else{
-        return session->video_type;
+        return stream->video_type;
     }
     return VIDEO_NONE;
 }
@@ -1333,13 +1324,12 @@ int getSessionVideoType(struct rtsp_stream *session){
  * @brief 查询 RTSP URL 对应的注册流是否存在。
  * @note 只精确比较 stream_path，不拼接媒体目录，也不探测文件系统。
  */
-int sessionIsExist(char* suffix){
+int streamIsRegistered(char* suffix){
     if(suffix == NULL || suffix[0] == '\0'){
         return 0;
     }
     /* 只查询显式注册的 RTSP 流路径，禁止隐式查找媒体文件。 */
     const char *stream_path = suffix;
-    /* A registered session is ready to accept this PLAY request. */
     mthread_mutex_lock(&stream_registry_lock);
     for (int i = 0; i < STREAM_MAX; i++){
         if ((streams[i] == NULL) || (streams[i]->stream_path == NULL)){
@@ -1357,7 +1347,7 @@ int sessionIsExist(char* suffix){
  * @brief 根据注册流的轨道信息生成 SDP。
  * @note 在注册表锁内完成参数读取及 SDP 生成，避免解锁后访问已经被删除的流。
  */
-int sessionGenerateSDP(char *suffix, char *localIp, char *buffer, int buffer_len){
+int streamGenerateSDP(char *suffix, char *localIp, char *buffer, int buffer_len){
     if(suffix == NULL || suffix[0] == '\0'){
         return -1;
     }
@@ -1378,10 +1368,9 @@ int sessionGenerateSDP(char *suffix, char *localIp, char *buffer, int buffer_len
     return -1;
 }
 
-/*add one client*/
 /**
  * @brief 将完成协商的观看端加入指定媒体流。
- * @note 只接受已注册流；同连接的控制回复、RTP 和 RTCP 随后均由事件线程发送。
+ * @note 成功接管后才通知调用方。回调在释放派发锁、注册表锁和流锁后执行。
  */
 int addClient(char* suffix,
     socket_t client_sock_fd, int sig_0, int sig_1, int sig_2, int sig_3, int ture_of_tcp, /*tcp*/
@@ -1397,50 +1386,79 @@ int addClient(char* suffix,
     printf("suffix:%s, sig_0:%d, sig_1:%d, sig_2:%d, sig_3:%d, ture_of_tcp:%d, client_ip:%s, client_rtp_port:%d, client_rtcp_port:%d, client_rtp_port_1:%d, client_rtcp_port_1:%d, server_udp_socket_rtp:%d server_udp_socket_rtcp:%d server_udp_socket_rtp_1:%d,server_udp_socket_rtcp_1:%d\n",
            suffix, sig_0, sig_1, sig_2, sig_3, ture_of_tcp, client_ip, client_rtp_port, client_rtcp_port, client_rtp_port_1, client_rtcp_port_1, server_udp_socket_rtp, server_udp_socket_rtcp, server_udp_socket_rtp_1, server_udp_socket_rtcp_1);
 #endif
-    int istrueflag = 0;
-    int pos = 0;
-    const char *stream_path = suffix;
-    /*Check if the session already exists*/
+    struct rtsp_stream *stream = NULL;
+    RtspStreamPlayCallback callback = NULL;
+    void *userdata = NULL;
+    int result = -1;
+
+    /* 成功设置事件并更新计数前，不允许 IO 线程读取或关闭此连接。 */
+    lockEventDispatch();
     mthread_mutex_lock(&stream_registry_lock);
-    for(int i = 0; i < STREAM_MAX; i++){
-        if(streams[i] == NULL){
-            continue;
-        }
-        /* 找到sessionName对应的session */
-        if(!strcmp(streams[i]->stream_path, stream_path)){ // The session exists, add the client to the client queue of the session
-            mthread_mutex_lock(&streams[i]->mut);
-            istrueflag = 1;
-            pos = i;
-            /* 从session中clientinfo列表里找到还没用的clientinfo索引 */
-            int posofclient = get_free_clientinfo(pos);
-            if(posofclient < 0){ // Exceeding the maximum number of clients supported by a session, a session can support a maximum of FileMAX (1024) clients
-                printf("over client maxnum\n");
-                mthread_mutex_unlock(&streams[pos]->mut);
-                mthread_mutex_unlock(&stream_registry_lock);
-                return -1;
-            }
-            createClient(&streams[pos]->clientinfo[posofclient],
-                client_sock_fd, sig_0, sig_1, sig_2, sig_3, ture_of_tcp, /*tcp*/
-                server_udp_socket_rtp, server_udp_socket_rtcp,server_udp_socket_rtp_1, server_udp_socket_rtcp_1, client_ip, client_rtp_port, client_rtcp_port, client_rtp_port_1, client_rtcp_port_1 /*udp*/
-                );
-            int events = EVENT_ERR|EVENT_RDHUP|EVENT_HUP|EVENT_OUT;
-            eventAdd(events, &streams[pos]->clientinfo[posofclient]);
-            streams[pos]->count++;
-#ifdef SESSION_DEBUG
-            printf("append client ok fd:%d\n", streams[pos]->clientinfo[posofclient].sd);
-#endif
-            mthread_mutex_unlock(&streams[i]->mut);
+    for (int i = 0; i < STREAM_MAX; ++i) {
+        if (streams[i] != NULL && strcmp(streams[i]->stream_path, suffix) == 0) {
+            stream = streams[i];
             break;
         }
     }
-    mthread_mutex_unlock(&stream_registry_lock);
-    if(istrueflag == 0){ // create a new file session, not custom session
-        return -1;
+    if (stream == NULL) {
+        goto unlock_registry;
     }
+
+    mthread_mutex_lock(&stream->mut);
+    struct clientinfo_st *client = findFreeClient(stream);
+    if (client == NULL) {
+        LOG_WARN("RTSP 流已达到客户端上限：%s", suffix);
+        goto unlock_stream;
+    }
+    if (createClient(client, client_sock_fd, sig_0, sig_1, sig_2, sig_3, ture_of_tcp,
+                     server_udp_socket_rtp, server_udp_socket_rtcp, server_udp_socket_rtp_1,
+                     server_udp_socket_rtcp_1, client_ip, client_rtp_port, client_rtcp_port,
+                     client_rtp_port_1, client_rtcp_port_1) < 0) {
+        LOG_ERROR("初始化 RTSP 客户端失败：%s", suffix);
+        goto unlock_stream;
+    }
+    if (eventAdd(EVENT_ERR | EVENT_RDHUP | EVENT_HUP | EVENT_OUT, client) < 0) {
+        LOG_ERROR("注册 RTSP 客户端事件失败：%s", suffix);
+        eventDel(client);
+        socketOutboxRemove(client->sd);
+        /* 归还套接字所有权，由握手线程沿原失败路径关闭。 */
+        client->sd = INVALID_SOCKET;
+        client->udp_sd_rtp = INVALID_SOCKET;
+        client->udp_sd_rtcp = INVALID_SOCKET;
+        client->udp_sd_rtp_1 = INVALID_SOCKET;
+        client->udp_sd_rtcp_1 = INVALID_SOCKET;
+        clearClient(client);
+        goto unlock_stream;
+    }
+
+    ++stream->count;
     mthread_mutex_lock(&mut_clientcount);
-    sum_client++;
+    ++sum_client;
     mthread_mutex_unlock(&mut_clientcount);
-    return 0;
+
+    callback = stream->play_callback;
+    userdata = stream->play_userdata;
+    if (callback != NULL) {
+        /* 删除流须等待此回调结束才能释放句柄以及调用方上下文。 */
+        ++stream->play_callbacks_in_flight;
+    }
+    result = 0;
+
+unlock_stream:
+    mthread_mutex_unlock(&stream->mut);
+unlock_registry:
+    mthread_mutex_unlock(&stream_registry_lock);
+    unlockEventDispatch();
+
+    if (callback != NULL) {
+        callback(stream, userdata);
+        mthread_mutex_lock(&stream->mut);
+        if (--stream->play_callbacks_in_flight == 0) {
+            mthread_cond_signal(&stream->play_callbacks_idle);
+        }
+        mthread_mutex_unlock(&stream->mut);
+    }
+    return result;
 }
 int getClientNum()
 {
@@ -1451,15 +1469,14 @@ int getClientNum()
     return sum;
 }
 
-int getSessionClientNum(void *context)
+int getStreamClientCount(RtspStream *stream)
 {
-    struct rtsp_stream *session = (struct rtsp_stream *)context;
     int count;
-    if (session == NULL) {
+    if (stream == NULL) {
         return -1;
     }
-    mthread_mutex_lock(&session->mut);
-    count = session->count;
-    mthread_mutex_unlock(&session->mut);
+    mthread_mutex_lock(&stream->mut);
+    count = stream->count;
+    mthread_mutex_unlock(&stream->mut);
     return count;
 }
