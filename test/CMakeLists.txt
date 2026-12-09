@@ -28,7 +28,12 @@ set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
 set(BUILD_GMOCK OFF CACHE BOOL "" FORCE)
 add_subdirectory("${RTSP_GTEST_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/_deps/googletest-build" EXCLUDE_FROM_ALL)
 
-add_executable(rtsp_server_test lifecycle_test.cpp)
+add_executable(rtsp_server_test
+    lifecycle_test.cpp
+    stream_registration_test.cpp
+    tcp_transport_test.cpp
+    socket_outbox_test.cpp
+)
 set_target_properties(rtsp_server_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 target_compile_features(rtsp_server_test PRIVATE cxx_std_14)
 target_link_libraries(rtsp_server_test PRIVATE rtsp_server GTest::gtest_main)

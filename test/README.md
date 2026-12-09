@@ -13,11 +13,11 @@ sh ./build/build.sh
 sh ./build/build.sh test
 ```
 
-测试使用本机编译器，构建目录为 `build/test-build`。若只想手动单独编译，进入该目录后执行
-`cmake --build . --target rtsp_server_test`，然后执行 `ctest --output-on-failure`。
+测试使用本机编译器，构建目录为 `build/test-build`。配置完成后，可以在该目录手动执行
+`cmake --build . --target rtsp_server_test` 编译测试，再按需执行 `ctest --output-on-failure`。
 
-The tests use GoogleTest and only the public library interface plus loopback
-RTSP/TCP connections. They do not need a camera, MPP, ALSA, FFmpeg or a board.
+测试使用 GoogleTest 和本机 TCP 回环连接，无需摄像头、MPP、ALSA、FFmpeg 或开发板。
+RTSP 回归通过公开接口执行，发送队列用例直接调用队列接口。
 
 ```sh
 cmake -S . -B build/tests -DBUILD_TESTING=ON \
@@ -36,20 +36,21 @@ extracts it under the build directory and compiles it with the current toolchain
 This works offline and also supports the project's older MinGW compiler.
 No installed GTest package is used. A library-only build does not extract it.
 
-Coverage:
+## 测试覆盖
 
-- occupied port reports failure immediately and permits a retry;
-- null/truncated start configurations fail without preventing a subsequent start;
-- extended configuration structures are accepted without reading their extra tail;
-- a connected, idle handshake cannot keep stop waiting; repeated restarts work;
-- a non-reading viewer cannot block frame submission or a healthy viewer;
-- invalid and duplicate stream paths are rejected;
-- TEARDOWN response is drained before the connection is closed.
+| 文件 | 用例数 | 验证内容 |
+| --- | ---: | --- |
+| `lifecycle_test.cpp` | 4 | 端口占用重试、非法配置、扩展配置、空闲握手期间停止及同端口重启 |
+| `stream_registration_test.cpp` | 1 | 无效路径、重复注册和删除后重新注册 |
+| `tcp_transport_test.cpp` | 2 | 慢客户端隔离，以及客户端收到 TEARDOWN 响应后读到 EOF |
+| `socket_outbox_test.cpp` | 2 | 短写续发、入队复制、发送顺序、排空通知及 4 MiB 队列上限 |
 
-The slow-viewer test sends 64 fragmented 128 KiB video frames. It verifies
-frame completion on the healthy connection and removal of only the stalled
-connection. CTest imposes a 30-second deadline to catch blocking regressions.
+慢客户端用例提交 64 帧需要分片的 128 KiB 视频，确认正常客户端每帧都收到最后一个 RTP 包，
+同时验证服务器只移除积压客户端。CTest 为整组测试设置 30 秒超时。
+Windows 测试走 select，Linux 测试走 epoll。
 
-Host tests exercise Windows/select on the current development machine. Run
-the same suite on Linux to validate epoll before deploying to RK3568; retain
-the gateway's FFmpeg end-to-end benchmark for real media and board validation.
+## 待办
+
+- [ ] 在 RK3568 上联调 RKMediaGateway。用实际码流验证正常播放、慢客户端并存时正常客户端
+  持续收流，以及停服后使用同一端口重启。使用 Gateway 的 `test/rtsp/rtsp_e2e_benchmark.py`
+  记录首帧延迟，并记录停服耗时。
