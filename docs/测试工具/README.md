@@ -61,6 +61,20 @@ python3 "docs/测试工具/rtsp_first_frame_benchmark.py"
 每轮只协商视频，解出一帧并退出后才计为成功。计时包含 FFmpeg 进程启动、RTSP 握手、等待首帧、视频解码和进程退出。
 脚本输出每轮结果、成功率、超时数、其他失败数及有效样本的 P50/P95。有任一轮失败时，脚本返回非零状态。
 
+### 单流四客户端并发拉流
+
+保持 `rtsp_server_live_av` 运行。在 Ubuntu 上从仓库根目录执行 [并发拉流脚本](rtsp_concurrent_playback.sh)，需要 FFmpeg 和 `timeout`。
+
+```sh
+sh "docs/测试工具/rtsp_concurrent_playback.sh"
+```
+
+脚本默认对 `rtsp://127.0.0.1:8554/live` 同时启动 2 个 TCP 和 2 个 UDP 视频客户端，每路解码 60 秒。
+可以在脚本路径后传入一个 RTSP 地址。每路进度和错误日志保存在启动脚本时所在目录的 `rtsp-concurrent-results/`，每次运行单独保存。
+
+脚本检查每路 FFmpeg 的退出状态、解码帧数、结束标记、输出时长和错误日志。
+输出达到 59 秒即满足时长要求，为末帧时间戳留出余量。25 fps 的示例码流预期每路约 1500 帧。四路全部通过时，脚本返回 0。
+
 ### Gateway 首帧与服务端打点
 
 需要同时采集 Gateway 服务端日志时，在 `RKMediaGateway` 仓库根目录运行已有脚本。
