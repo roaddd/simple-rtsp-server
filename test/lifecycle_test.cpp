@@ -9,7 +9,11 @@ namespace {
 
 using RtspLifecycle = RtspTest;
 
-/** @brief 端口占用时启动失败，释放端口后可以重试并接受连接。 */
+/**
+ * @brief 验证监听失败传回调用者，且失败后可以用相同配置重试。
+ * @details 先用独立 TCP 监听占住系统分配的端口，启动接口应返回负值。
+ *          关闭占位套接字后，启动应返回 0，实际 TCP 连接也应成功。
+ */
 TEST_F(RtspLifecycle, StartReportsOccupiedPortAndCanRetry) {
     int port = 0;
     auto reservation = listenOnUnusedPort(port);
@@ -21,7 +25,10 @@ TEST_F(RtspLifecycle, StartReportsOccupiedPortAndCanRetry) {
     EXPECT_TRUE(connectToLoopback(port).valid());
 }
 
-/** @brief 拒绝空配置和截断配置，随后仍可使用合法配置正常启动。 */
+/**
+ * @brief 验证启动接口在读取配置字段前检查指针和结构体长度。
+ * @details 空指针、长度 0、比当前结构体少 1 字节都应失败，合法配置随后仍能启动。
+ */
 TEST_F(RtspLifecycle, StartRejectsMissingOrTruncatedConfiguration) {
     EXPECT_LT(rtspStartServerAsync(nullptr), 0);
     RtspServerConfig config = RTSP_SERVER_CONFIG_INIT;
@@ -35,7 +42,11 @@ TEST_F(RtspLifecycle, StartRejectsMissingOrTruncatedConfiguration) {
     EXPECT_EQ(0, startServer(port));
 }
 
-/** @brief 接受在现有结构体尾部追加字段的配置，并在指定端口监听。 */
+/**
+ * @brief 验证启动接口接受尾部扩展的配置。
+ * @details 以当前结构体作为前缀，末尾附加 4 个非零值，struct_size 传入整个扩展结构的大小。
+ *          预期当前库使用已知字段，在指定地址和端口完成监听。
+ */
 TEST_F(RtspLifecycle, StartAcceptsExtendedConfiguration) {
     struct ExtendedConfig {
         RtspServerConfig config;
@@ -50,11 +61,14 @@ TEST_F(RtspLifecycle, StartAcceptsExtendedConfiguration) {
     EXPECT_TRUE(connectToLoopback(port).valid());
 }
 
-/** @brief 客户端停在握手阶段时，服务器仍能完成停止并多次在同端口重启。 */
+/**
+ * @brief 验证停服会中断并回收已建立但尚未 PLAY 的连接。
+ * @details 连续五次在同一端口启动。每轮用 OPTIONS /live 收到 200 确认连接已进入握手，
+ *          随后停服。断言停服耗时小于两秒，且客户端读到 EOF 或连接错误。
+ */
 TEST_F(RtspLifecycle, StopJoinsAnEstablishedIdleHandshakeAndAllowsRepeatedRestart) {
-    auto stream = rtspAddStream("live");
+    auto stream = registerVideoStream("live");
     ASSERT_NE(nullptr, stream);
-    ASSERT_EQ(0, rtspStreamAddVideo(stream, VIDEO_H264));
     int port = findUnusedPort();
     ASSERT_GT(port, 0);
     auto url = "rtsp://127.0.0.1:" + std::to_string(port) + "/live";

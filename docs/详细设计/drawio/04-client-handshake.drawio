@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mxfile host="drawio" version="26.0.0">
+  <diagram id="04-client-handshake" name="观看会话与首次 PLAY">
+    <mxGraphModel grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1450" pageHeight="815" math="0" shadow="0" background="#FFFFFF">
+      <root>
+        <mxCell id="0"/>
+        <mxCell id="1" parent="0"/>
+        <mxCell id="2" value="&lt;b&gt;观看会话与首次 PLAY&lt;/b&gt;" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;fontColor=#223750;text;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;fontSize=34;fontColor=#172D4C;" vertex="1" parent="1">
+          <mxGeometry x="50" y="38" width="1350" height="49" as="geometry"/>
+        </mxCell>
+        <mxCell id="3" value="握手线程先协商，接管成功后由事件线程继续管理同一条 TCP 控制连接。" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;fontColor=#223750;text;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;fontSize=17;fontColor=#516783;" vertex="1" parent="1">
+          <mxGeometry x="51" y="94" width="1348" height="34" as="geometry"/>
+        </mxCell>
+        <mxCell id="4" value="握手线程 · RtspPendingClient" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;fontColor=#223750;swimlane;horizontal=1;startSize=44;rounded=1;arcSize=8;container=1;collapsible=0;pointerEvents=0;align=left;spacingLeft=16;fontStyle=1;fontSize=17;fillColor=#F0F4F9;swimlaneFillColor=#FFFFFF;strokeColor=#6C8EBF;fontColor=#172D4C;" vertex="1" parent="1">
+          <mxGeometry x="50" y="150" width="1350" height="245" as="geometry"/>
+        </mxCell>
+        <mxCell id="5" value="&lt;span style=&quot;font-size:19px&quot;&gt;&lt;b&gt;TCP 接收与拆包&lt;/b&gt;&lt;/span&gt;&lt;br&gt;&lt;span style=&quot;font-size:15px&quot;&gt;recv 追加到输入缓冲&lt;br&gt;rtspInputPeek 检查首条消息&lt;/span&gt;" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;fontColor=#223750;rounded=1;arcSize=12;align=left;verticalAlign=middle;spacingLeft=16;spacingRight=12;fontSize=16;fillColor=#DAE8FC;strokeColor=#6C8EBF;fontColor=#172D4C;strokeWidth=1.3;" vertex="1" parent="4">
+          <mxGeometry x="26" y="87" width="260" height="102" as="geometry"/>
+        </mxCell>
+        <mxCell id="6" value="&lt;span style=&quot;font-size:19px&quot;&gt;&lt;b&gt;DESCRIBE&lt;/b&gt;&lt;/span&gt;&lt;br&gt;&lt;span style=&quot;font-size:15px&quot;&gt;返回已注册流的 SDP&lt;br&gt;OPTIONS 可查询支持的方法&lt;/span&gt;" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;fontColor=#223750;rounded=1;arcSize=12;align=left;verticalAlign=middle;spacingLeft=16;spacingRight=12;fontSize=16;fillColor=#DAE8FC;strokeColor=#6C8EBF;fontColor=#172D4C;strokeWidth=1.3;" vertex="1" parent="4">
+          <mxGeometry x="355" y="87" width="260" height="102" as="geometry"/>
+        </mxCell>
+        <mxCell id="7" value="&lt;span style=&quot;font-size:19px&quot;&gt;&lt;b&gt;SETUP&lt;/b&gt;&lt;/span&gt;&lt;br&gt;&lt;span style=&quot;font-size:15px&quot;&gt;每次协商一条音频或视频轨道&lt;br&gt;回显同一连接的 Session&lt;/span&gt;" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;fontColor=#223750;rounded=1;arcSize=12;align=left;verticalAlign=middle;spacingLeft=16;spacingRight=12;fontSize=16;fillColor=#DAE8FC;strokeColor=#6C8EBF;fontColor=#172D4C;strokeWidth=1.3;" vertex="1" parent="4">
+          <mxGeometry x="685" y="87" width="260" height="102" as="geometry"/>
+        </mxCell>
+        <mxCell id="8" value="&lt;span style=&quot;font-size:19px&quot;&gt;&lt;b&gt;首次 PLAY&lt;/b&gt;&lt;/span&gt;&lt;br&gt;&lt;span style=&quot;font-size:15px&quot;&gt;校验流路径和 Session&lt;br&gt;保存 CSeq，结束握手循环&lt;/span&gt;" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;fontColor=#223750;rounded=1;arcSize=12;align=left;verticalAlign=middle;spacingLeft=16;spacingRight=12;fontSize=16;fillColor=#FFF2CC;strokeColor=#D6B656;fontColor=#493710;strokeWidth=1.3;" vertex="1" parent="4">
+          <mxGeometry x="1017" y="87" width="300" height="102" as="geometry"/>
+        </mxCell>
+        <mxCell id="9" value="" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;fontColor=#223750;edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;endArrow=blockThin;endFill=1;strokeWidth=1.6;strokeColor=#526C8C;fontSize=13;labelBackgroundColor=#FFFFFF;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="5" target="6">
+          <mxGeometry relative="1" as="geometry"></mxGeometry>
+        </mxCell>
+        <mxCell id="10" value="" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;fontColor=#223750;edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;endArrow=blockThin;endFill=1;strokeWidth=1.6;strokeColor=#526C8C;fontSize=13;labelBackgroundColor=#FFFFFF;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="6" target="7">
+          <mxGeometry relative="1" as="geometry"></mxGeometry>
+        </mxCell>
+        <mxCell id="11" value="" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;fontColor=#223750;edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;endArrow=blockThin;endFill=1;strokeWidth=1.6;strokeColor=#526C8C;fontSize=13;labelBackgroundColor=#FFFFFF;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="7" target="8">
+          <mxGeometry relative="1" as="geometry"></mxGeometry>
+        </mxCell>
+        <mxCell id="12" value="流模块接管 · rtsp_client" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;fontColor=#223750;swimlane;horizontal=1;startSize=44;rounded=1;arcSize=8;container=1;collapsible=0;pointerEvents=0;align=left;spacingLeft=16;fontStyle=1;fontSize=17;fillColor=#F0F4F9;swimlaneFillColor=#FFFFFF;strokeColor=#6C8EBF;fontColor=#172D4C;" vertex="1" parent="1">
+          <mxGeometry x="50" y="461" width="1350" height="235" as="geometry"/>
+        </mxCell>
+        <mxCell id="13" value="&lt;span style=&quot;font-size:19px&quot;&gt;&lt;b&gt;播放期事件处理&lt;/b&gt;&lt;/span&gt;&lt;br&gt;&lt;span style=&quot;font-size:15px&quot;&gt;可写时也检查继承的输入缓冲&lt;br&gt;继续处理控制和 RTCP 反馈&lt;/span&gt;" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;fontColor=#223750;rounded=1;arcSize=12;align=left;verticalAlign=middle;spacingLeft=16;spacingRight=12;fontSize=16;fillColor=#D5E8D4;strokeColor=#82B366;fontColor=#1D3A27;strokeWidth=1.3;" vertex="1" parent="12">
+          <mxGeometry x="26" y="80" width="260" height="103" as="geometry"/>
+        </mxCell>
+        <mxCell id="14" value="&lt;span style=&quot;font-size:19px&quot;&gt;&lt;b&gt;发布观看客户端&lt;/b&gt;&lt;/span&gt;&lt;br&gt;&lt;span style=&quot;font-size:15px&quot;&gt;加入所属流的客户端列表&lt;br&gt;锁外通知宿主首次 PLAY&lt;/span&gt;" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;fontColor=#223750;rounded=1;arcSize=12;align=left;verticalAlign=middle;spacingLeft=16;spacingRight=12;fontSize=16;fillColor=#D5E8D4;strokeColor=#82B366;fontColor=#1D3A27;strokeWidth=1.3;" vertex="1" parent="12">
+          <mxGeometry x="355" y="80" width="260" height="103" as="geometry"/>
+        </mxCell>
+        <mxCell id="15" value="&lt;span style=&quot;font-size:19px&quot;&gt;&lt;b&gt;登记事件并确认 PLAY&lt;/b&gt;&lt;/span&gt;&lt;br&gt;&lt;span style=&quot;font-size:15px&quot;&gt;PLAY 200 OK 放入 TCP 队列&lt;br&gt;媒体入队排在应答之后&lt;/span&gt;" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;fontColor=#223750;rounded=1;arcSize=12;align=left;verticalAlign=middle;spacingLeft=16;spacingRight=12;fontSize=16;fillColor=#FFF2CC;strokeColor=#D6B656;fontColor=#493710;strokeWidth=1.3;" vertex="1" parent="12">
+          <mxGeometry x="685" y="80" width="260" height="103" as="geometry"/>
+        </mxCell>
+        <mxCell id="16" value="&lt;span style=&quot;font-size:19px&quot;&gt;&lt;b&gt;接管 socket 和输入缓冲&lt;/b&gt;&lt;/span&gt;&lt;br&gt;&lt;span style=&quot;font-size:15px&quot;&gt;同次读取中剩余的字节一并复制&lt;br&gt;例如 PLAY 后面的 GET_PARAMETER&lt;/span&gt;" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;fontColor=#223750;rounded=1;arcSize=12;align=left;verticalAlign=middle;spacingLeft=16;spacingRight=12;fontSize=16;fillColor=#DAE8FC;strokeColor=#6C8EBF;fontColor=#172D4C;strokeWidth=1.3;" vertex="1" parent="12">
+          <mxGeometry x="1017" y="80" width="300" height="103" as="geometry"/>
+        </mxCell>
+        <mxCell id="17" value="" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;fontColor=#223750;edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;endArrow=blockThin;endFill=1;strokeWidth=1.6;strokeColor=#526C8C;fontSize=13;labelBackgroundColor=#FFFFFF;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="8" target="16">
+          <mxGeometry relative="1" as="geometry"></mxGeometry>
+        </mxCell>
+        <mxCell id="18" value="" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;fontColor=#223750;edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;endArrow=blockThin;endFill=1;strokeWidth=1.6;strokeColor=#526C8C;fontSize=13;labelBackgroundColor=#FFFFFF;exitX=0;exitY=0.5;exitDx=0;exitDy=0;entryX=1;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="16" target="15">
+          <mxGeometry relative="1" as="geometry"></mxGeometry>
+        </mxCell>
+        <mxCell id="19" value="" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;fontColor=#223750;edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;endArrow=blockThin;endFill=1;strokeWidth=1.6;strokeColor=#526C8C;fontSize=13;labelBackgroundColor=#FFFFFF;exitX=0;exitY=0.5;exitDx=0;exitDy=0;entryX=1;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="15" target="14">
+          <mxGeometry relative="1" as="geometry"></mxGeometry>
+        </mxCell>
+        <mxCell id="20" value="" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;fontColor=#223750;edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;endArrow=blockThin;endFill=1;strokeWidth=1.6;strokeColor=#526C8C;fontSize=13;labelBackgroundColor=#FFFFFF;exitX=0;exitY=0.5;exitDx=0;exitDy=0;entryX=1;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="14" target="13">
+          <mxGeometry relative="1" as="geometry"></mxGeometry>
+        </mxCell>
+        <mxCell id="21" value="接管失败时撤销事件和发送队列，把 socket 交回握手线程，由握手线程发送错误应答。" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;fontColor=#223750;text;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;fontSize=16;" vertex="1" parent="1">
+          <mxGeometry x="50" y="726" width="1340" height="32" as="geometry"/>
+        </mxCell>
+        <mxCell id="22" value="" style="html=1;rounded=1;arcSize=26;fillColor=#DAE8FC;strokeColor=#6C8EBF;" vertex="1" parent="1">
+          <mxGeometry x="50" y="777" width="18" height="14" as="geometry"/>
+        </mxCell>
+        <mxCell id="23" value="处理阶段" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;fontColor=#526C8C;text;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="77" y="772" width="118" height="24" as="geometry"/>
+        </mxCell>
+        <mxCell id="24" value="" style="html=1;rounded=1;arcSize=26;fillColor=#FFF2CC;strokeColor=#D6B656;" vertex="1" parent="1">
+          <mxGeometry x="195" y="777" width="18" height="14" as="geometry"/>
+        </mxCell>
+        <mxCell id="25" value="PLAY 确认" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;fontColor=#526C8C;text;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="222" y="772" width="118" height="24" as="geometry"/>
+        </mxCell>
+        <mxCell id="26" value="" style="html=1;rounded=1;arcSize=26;fillColor=#D5E8D4;strokeColor=#82B366;" vertex="1" parent="1">
+          <mxGeometry x="340" y="777" width="18" height="14" as="geometry"/>
+        </mxCell>
+        <mxCell id="27" value="连接发布与播放" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;fontColor=#526C8C;text;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="367" y="772" width="118" height="24" as="geometry"/>
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

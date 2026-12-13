@@ -1,5 +1,10 @@
-#include "rtsp_server_handle.h"
-#include "mthread.h"
+/**
+ * @file rtsp_server_live.c
+ * @brief 从示例 H.264 码流读取编码帧并发布为 RTSP 媒体流。
+ */
+#include "rtsp_server_api.h"
+#include "protocol/common.h"
+#include "platform/mthread.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -145,6 +150,12 @@ void *sendDataThd(void *arg){
     }
     return NULL;
 }
+/**
+ * @brief 初始化模块、注册 H.264 轨道并运行示例服务。
+ * @param argc 参数数量。
+ * @param argv 命令行参数，首个业务参数指定是否开启鉴权。
+ * @return 正常退出返回 0，初始化失败返回负值。
+ */
 int main(int argc, char *argv[])
 {
     if(argc < 3){
@@ -158,15 +169,14 @@ int main(int argc, char *argv[])
         printf("rtspModuleInit error\n");
         return -1;
     }
-    // add custom session
-    stream = rtspAddStream("live");
-    if(stream == NULL){
-        printf("rtspAddStream error\n");
-        return -1;
-    }
-    ret = rtspStreamAddVideo(stream, VIDEO_H264);
-    if(ret < 0){
-        printf("rtspStreamAddVideo error\n");
+    /* 一次性注册流路径及其轨道，客户端开始握手时即可读取完整配置。 */
+    RtspStreamConfig stream_config = RTSP_STREAM_CONFIG_INIT;
+    stream_config.stream_path = "live";
+    stream_config.video_codec = VIDEO_H264;
+    stream = rtspRegisterStream(&stream_config);
+    if (stream == NULL) {
+        fprintf(stderr, "rtspRegisterStream failed\n");
+        rtspModuleDel();
         return -1;
     }
     printf("rtsp://%s:%d/live\n", SERVER_IP, SERVER_PORT);
@@ -183,7 +193,7 @@ int main(int argc, char *argv[])
     }
     run_flag = 0;
     rtspStopServer();
-    rtspDelStream(stream);
+    rtspUnregisterStream(stream);
     rtspModuleDel();
     return 0;
 }

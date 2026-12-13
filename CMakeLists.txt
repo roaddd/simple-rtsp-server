@@ -9,12 +9,7 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 
 option(DEVICE_LIVE "Enable device live support" OFF)
 
-include_directories(./include ./src ./src/rtp ./src/io_event ./3rdparty ./thirdparty/logger/inc)
 link_directories(${PROJECT_SOURCE_DIR}/thirdparty/logger/lib)
-aux_source_directory(./src SRC)
-aux_source_directory(./src/rtp RTP)
-aux_source_directory(./src/io_event IO_EVENT)
-aux_source_directory(./3rdparty 3RD)
 
 set(EXECUTABLE_OUTPUT_PATH ./)
 add_compile_options(-g)
@@ -23,10 +18,40 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ./)
-add_library(rtsp_server SHARED ${SRC} ${RTP} ${IO_EVENT} ${3RD})
+# 按职责列出核心库源文件，目录结构和构建输入保持一致。
+add_library(rtsp_server SHARED
+    src/server/rtsp_server_handle.c
+    src/server/rtsp_stream.c
+
+    src/client/rtsp_client_handle.c
+    src/client/rtsp_client_io.c
+    src/client/rtsp_client_media.c
+
+    src/protocol/common.c
+    src/protocol/rtsp_message.c
+    src/protocol/rtsp_sdp.c
+
+    src/net/rtsp_transport.c
+    src/net/socket_io.c
+    src/net/socket_outbox.c
+    src/net/io_event/io_epoll.c
+    src/net/io_event/io_select.c
+
+    src/rtp/audio_rtp.c
+    src/rtp/rtp_pacer.c
+    src/rtp/rtp_sender.c
+    src/rtp/video_rtp.c
+    src/rtcp/rtcp_feedback.c
+
+    src/platform/mthread.c
+    3rdparty/md5.c
+)
 target_include_directories(rtsp_server
     PUBLIC ${PROJECT_SOURCE_DIR}/include
-    PRIVATE ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/src/rtp ${PROJECT_SOURCE_DIR}/src/io_event ${PROJECT_SOURCE_DIR}/3rdparty ${PROJECT_SOURCE_DIR}/thirdparty/logger/inc
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/src
+        ${PROJECT_SOURCE_DIR}/3rdparty
+        ${PROJECT_SOURCE_DIR}/thirdparty/logger/inc
 )
 # 测试默认编译本机日志适配器，避免链接仓库内的 RK3568 预编译库。
 if(BUILD_TESTING AND NOT RTSP_LOGGER_LIBRARY)
@@ -51,9 +76,11 @@ elseif(UNIX)
 endif()
 
 add_executable(rtsp_server_live ./example/rtsp_server_live.c)
+target_include_directories(rtsp_server_live PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(rtsp_server_live rtsp_server)
 
 add_executable(rtsp_server_live_av ./example/rtsp_server_live_av.c)
+target_include_directories(rtsp_server_live_av PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(rtsp_server_live_av rtsp_server)
 
 if(DEVICE_LIVE)
@@ -71,6 +98,7 @@ if(DEVICE_LIVE)
     include_directories(./example/device)
     aux_source_directory(./example/device DEVICE)
     add_executable(rtsp_server_live_device ./example/rtsp_server_live_device.c ${DEVICE})
+    target_include_directories(rtsp_server_live_device PRIVATE ${PROJECT_SOURCE_DIR}/src)
     target_link_libraries(rtsp_server_live_device rtsp_server avutil avformat avcodec swscale swresample avdevice)
 endif()
 

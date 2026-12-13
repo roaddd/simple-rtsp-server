@@ -48,11 +48,14 @@ No installed GTest package is used. A library-only build does not extract it.
 | 文件 | 用例数 | 验证内容 |
 | --- | ---: | --- |
 | `lifecycle_test.cpp` | 4 | 端口占用重试、非法配置、扩展配置、空闲握手期间停止及同端口重启 |
-| `stream_registration_test.cpp` | 1 | 无效路径、重复注册和删除后重新注册 |
+| `stream_registration_test.cpp` | 3 | 无效路径、重复注册、删除后重新注册、无效轨道配置回滚、路径长度边界及副本所有权 |
+| `rtsp_control_test.cpp` | 2 | PLAY 前后接续控制请求、按正文长度拆包、TCP 交织通道冲突及重试 |
+| `null_arguments_test.cpp` | 3 | 空握手上下文和事件、解析及响应输出清理、传输移交与 RTP/RTCP 空参数 |
+| `rtp_packetization_test.cpp` | 1 | AAC SDP 十六进制配置、H.265 FU 分片、AAC AU 头及音视频通道分离 |
 | `tcp_transport_test.cpp` | 2 | 慢客户端隔离，以及客户端收到 TEARDOWN 响应后读到 EOF |
 | `udp_transport_test.cpp` | 1 | SETUP、PLAY、H.264 RTP 序号、时间戳、marker 及 TEARDOWN |
 | `play_notification_test.cpp` | 3 | 首次 PLAY 通知、重复 PLAY、主辅流隔离、重启及删除时等待回调 |
-| `socket_outbox_test.cpp` | 2 | 短写续发、入队复制、发送顺序、排空通知及 4 MiB 队列上限 |
+| `socket_outbox_test.cpp` | 3 | 短写续发、入队复制、发送顺序、排空通知、4 MiB 队列上限及可写订阅切换 |
 
 慢客户端用例提交 64 帧需要分片的 128 KiB 视频，确认正常客户端每帧都收到最后一个 RTP 包，
 同时验证服务器只移除积压客户端。CTest 为整组测试设置 30 秒超时。

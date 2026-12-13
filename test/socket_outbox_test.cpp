@@ -3,7 +3,7 @@
  * @brief 通过真实本机 TCP 套接字验证发送队列的字节顺序和积压隔离。
  */
 #include "test_socket.h"
-#include "socket_outbox.h"
+#include "net/socket_outbox.h"
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <string>
@@ -12,12 +12,19 @@
 namespace rtsp_test {
 namespace {
 
-/** @brief 保存一条测试连接的队列写入端、接收端及清理通知标识。 */
+/** @brief 保存测试连接及其可写关注状态转换记录。 */
 struct TcpPair {
     Socket writer;
     Socket reader;
-    int owner = 0;
+    std::string write_interest;
 };
+
+/** @brief 记录空队列和非空队列之间的事件关注变化。 */
+int recordWriteInterest(void *owner, int enabled) {
+    auto *pair = static_cast<TcpPair *>(owner);
+    pair->write_interest += enabled ? '+' : '-';
+    return 0;
+}
 
 /** @brief 隔离发送队列模块的生命周期，测试期间不启动 RTSP 或 IO 线程。 */
 class SocketOutboxTest : public testing::Test {
@@ -60,7 +67,7 @@ protected:
         ASSERT_TRUE(pair.writer.valid());
         pair.reader = std::move(reader);
         ASSERT_EQ(0, socketOutboxAttach(pair.writer.get()));
-        socketOutboxSetOwner(pair.writer.get(), &pair.owner);
+        socketOutboxSetOwner(pair.writer.get(), &pair, recordWriteInterest);
     }
 
     TcpPair first;
@@ -73,7 +80,12 @@ private:
 #endif
 };
 
-/** @brief 短写后从正确字节续发，各段按入队顺序到达，且不受原始缓冲复用影响。 */
+/**
+ * @brief 验证短写续发、FIFO 顺序、入队复制及排空后关闭通知。
+ * @details 用较小的系统发送缓冲写入 [512 KiB 字节模式][尾部字符串]。
+ *          入队后覆写原输入，期望接收端仍逐字节收到原始顺序。逐轮驱动刷写，
+ *          首轮仍有数据时保留可写关注，全部排空后只返回一次关闭通知。
+ */
 TEST_F(SocketOutboxTest, ResumesPartialWritesInOrderWithCopiedData) {
     ASSERT_NO_FATAL_FAILURE(attachPair(first));
     auto writer = first.writer.get();
@@ -99,6 +111,7 @@ TEST_F(SocketOutboxTest, ResumesPartialWritesInOrderWithCopiedData) {
     socketOutboxCloseAfterDrain(writer);
     int flush_result = socketOutboxFlush(writer);
     ASSERT_EQ(0, flush_result);
+    EXPECT_EQ("+", first.write_interest);
     EXPECT_EQ(nullptr, socketOutboxNextFailed());
 
     std::string received;
@@ -118,16 +131,21 @@ TEST_F(SocketOutboxTest, ResumesPartialWritesInOrderWithCopiedData) {
         }
     }
 
+    // 长度相等后再逐字节比较，定位短写续发时第一个遗漏、重复或错序的位置。
     ASSERT_EQ(expected.size(), received.size());
     auto mismatch = std::mismatch(expected.begin(), expected.end(), received.begin());
     EXPECT_EQ(expected.size(), static_cast<size_t>(mismatch.first - expected.begin()))
         << "首个不一致的字节偏移";
     EXPECT_EQ(-1, flush_result);
-    EXPECT_EQ(&first.owner, socketOutboxNextFailed());
+    EXPECT_EQ(&first, socketOutboxNextFailed());
     EXPECT_EQ(nullptr, socketOutboxNextFailed());
 }
 
-/** @brief 队列可容纳上限内的字节，超限时只通知并关闭积压连接。 */
+/**
+ * @brief 验证积压上限与关闭通知的作用范围为单条连接。
+ * @details 第一条连接在刷写前入队整整 4 MiB，追加 1 字节必须失败并中断该连接。
+ *          第二条连接随后仍可刷写和读回已排入的 'h'。
+ */
 TEST_F(SocketOutboxTest, OverflowClosesOnlyTheConnectionThatReachedItsLimit) {
     ASSERT_NO_FATAL_FAILURE(attachPair(first));
     ASSERT_NO_FATAL_FAILURE(attachPair(second));
@@ -145,7 +163,7 @@ TEST_F(SocketOutboxTest, OverflowClosesOnlyTheConnectionThatReachedItsLimit) {
     ASSERT_EQ(1, handled);
     EXPECT_EQ(-1, socketOutboxSend(first.writer.get(), "!", 1, &handled));
     EXPECT_EQ(1, handled);
-    EXPECT_EQ(&first.owner, socketOutboxNextFailed());
+    EXPECT_EQ(&first, socketOutboxNextFailed());
     EXPECT_EQ(nullptr, socketOutboxNextFailed());
     ASSERT_GT(waitReadable(first.reader.get(), std::chrono::seconds(2)), 0);
     char byte = '\0';
@@ -156,6 +174,27 @@ TEST_F(SocketOutboxTest, OverflowClosesOnlyTheConnectionThatReachedItsLimit) {
     ASSERT_GT(waitReadable(second.reader.get(), std::chrono::seconds(2)), 0);
     ASSERT_EQ(1, recv(second.reader.get(), &byte, 1, 0));
     EXPECT_EQ('h', byte);
+}
+
+/**
+ * @brief 验证可写关注只在队列跨越空和非空边界时变更。
+ * @details '+' 表示启用关注，'-' 表示取消。空队列无记录，两次连续入队只产生一个 '+'。
+ *          排空及再次刷写空队列只追加一个 '-'。再次入队并排空后，完整序列为 '+-+-'。
+ */
+TEST_F(SocketOutboxTest, SubscribesToWritableOnlyWhileDataIsPending) {
+    ASSERT_NO_FATAL_FAILURE(attachPair(first));
+    auto writer = first.writer.get();
+    int handled = 0;
+    EXPECT_TRUE(first.write_interest.empty());
+    ASSERT_EQ(1, socketOutboxSend(writer, "a", 1, &handled));
+    ASSERT_EQ(1, socketOutboxSend(writer, "b", 1, &handled));
+    EXPECT_EQ("+", first.write_interest);
+    ASSERT_EQ(0, socketOutboxFlush(writer));
+    ASSERT_EQ(0, socketOutboxFlush(writer));
+    EXPECT_EQ("+-", first.write_interest);
+    ASSERT_EQ(1, socketOutboxSend(writer, "c", 1, &handled));
+    ASSERT_EQ(0, socketOutboxFlush(writer));
+    EXPECT_EQ("+-+-", first.write_interest);
 }
 
 }  // namespace

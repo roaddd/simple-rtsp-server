@@ -42,19 +42,25 @@ bool waitForClientCount(RtspStream *stream, int expected_count) {
     return rtspStreamGetClientCount(stream) == expected_count;
 }
 
-/** @brief 接收交织包直到视频 RTP marker 置位，保留尚未收齐的数据。 */
+/**
+ * @brief 在两秒内读到通道 0 上带 marker 的 RTP 包。
+ * @param fd 协商过视频 TCP 交织传输的客户端连接。
+ * @param received 跨调用保留的字节缓冲。消费完整交织帧，保留之后的数据。
+ */
 void receiveVideoFrame(SocketFd fd, std::vector<uint8_t> &received) {
     using Clock = std::chrono::steady_clock;
     auto deadline = Clock::now() + std::chrono::seconds(2);
     for (;;) {
         while (received.size() >= 4) {
+            // TCP 交织头为 [$ 1B][通道 1B][包长 2B，大端]，之后才是 RTP 或 RTCP 包体。
             ASSERT_EQ('$', received[0]);
             size_t length = (static_cast<size_t>(received[2]) << 8) | received[3];
             if (received.size() < length + 4) {
                 break;
             }
 
-            // 交织通道 0 承载视频 RTP，marker 表示这个访问单元的最后一包。
+            // 视频 RTP 走通道 0。交织帧偏移 5 对应 RTP 偏移 1，最高位是 marker。
+            // 通道 1 的 RTCP 也按交织帧消费，使它不会影响本次视频帧的结束判断。
             bool frame_end = received[1] == 0 && length >= 12 && (received[5] & 0x80);
             received.erase(received.begin(), received.begin() + length + 4);
             if (frame_end) {
@@ -72,15 +78,19 @@ void receiveVideoFrame(SocketFd fd, std::vector<uint8_t> &received) {
     }
 }
 
-/** @brief 慢客户端积压时，媒体提交及时返回，健康客户端仍持续收到完整视频帧。 */
+/**
+ * @brief 验证不再读取的客户端触发队列超限时，健康端仍可持续收帧。
+ * @details 两个客户端在各自 TCP 连接上完成 SETUP/PLAY。逐帧断言提交调用
+ *          低于 250 ms，健康端读到对应的 marker。最终观看数由 2 降为 1。
+ */
 TEST_F(RtspTcpTransport, NonReadingClientCannotBlockFrameSubmissionOrAnotherViewer) {
-    auto stream = rtspAddStream("live");
+    auto stream = registerVideoStream("live");
     ASSERT_NE(nullptr, stream);
-    ASSERT_EQ(0, rtspStreamAddVideo(stream, VIDEO_H264));
     int port = findUnusedPort();
     ASSERT_GT(port, 0);
     ASSERT_EQ(0, startServer(port));
 
+    // 缩小慢端接收缓冲。它收完 PLAY 响应后保持连接打开，但不再读取交织帧。
     auto slow = connectToLoopback(port, 4096);
     auto healthy = connectToLoopback(port);
     ASSERT_TRUE(slow.valid());
@@ -88,10 +98,11 @@ TEST_F(RtspTcpTransport, NonReadingClientCannotBlockFrameSubmissionOrAnotherView
     auto url = "rtsp://127.0.0.1:" + std::to_string(port) + "/live";
     ASSERT_FALSE(play(slow.get(), url).empty());
     ASSERT_FALSE(play(healthy.get(), url).empty());
-    // PLAY 响应发出后，握手线程才会完成客户端注册。
+    // 收到 PLAY 成功响应时，客户端已加入媒体流。
     ASSERT_TRUE(waitForClientCount(stream, 2));
 
-    // 使用需要 FU-A 分片的 IDR NALU，验证正常客户端每帧都能收到最后一个 RTP 包。
+    // 每帧用 128 KiB 的合成 IDR NAL 触发 H.264 FU-A 分片。健康端每轮读到 marker 再提交下一帧，
+    // 慢端持续累积待发送字节。计时只包围送帧接口，接收等待由另一条断言处理。
     std::vector<uint8_t> data(128 * 1024, 0x55);
     data[0] = 0x65;
     std::vector<uint8_t> received;
@@ -111,11 +122,14 @@ TEST_F(RtspTcpTransport, NonReadingClientCannotBlockFrameSubmissionOrAnotherView
     EXPECT_EQ(0, rtspStreamGetClientCount(stream));
 }
 
-/** @brief 客户端收到完整 TEARDOWN 响应后，能在服务器继续运行时读到连接 EOF。 */
+/**
+ * @brief 验证播放中的 TCP 连接先收到 TEARDOWN 响应再关闭。
+ * @details 通过 CSeq=3 将 200 OK 和本次 TEARDOWN 对应。随后直接读到 EOF
+ *          才表示连接在本次协议交互中关闭。
+ */
 TEST_F(RtspTcpTransport, TeardownReplyIsDeliveredBeforeClosingTheClient) {
-    auto stream = rtspAddStream("live");
+    auto stream = registerVideoStream("live");
     ASSERT_NE(nullptr, stream);
-    ASSERT_EQ(0, rtspStreamAddVideo(stream, VIDEO_H264));
     int port = findUnusedPort();
     ASSERT_GT(port, 0);
     ASSERT_EQ(0, startServer(port));

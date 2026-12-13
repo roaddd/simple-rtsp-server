@@ -1,14 +1,17 @@
+/**
+ * @file rtp_pacer.c
+ * @brief 根据单调时钟记录各视频轨道的 RTP 发送统计。
+ */
 #include "rtp.h"
+#include "logger.h"
 
 #include <string.h>
 #include <time.h>
-#include <unistd.h>
 
-#define RTP_PACER_MAX_SLEEP_US 200000U
-#define RTP_PACER_STATS_WINDOW_US 100000U
+#define RTP_PACER_STATS_WINDOW_US 100000U /* 发送码率统计窗口，单位微秒。 */
 
 /**
- * @description: 获取 RTP pacer 使用的单调时钟，单位微秒。
+ * @brief 获取 RTP 统计使用的单调时钟，单位微秒。
  */
 static uint64_t rtp_pacer_now_us(void)
 {
@@ -19,71 +22,62 @@ static uint64_t rtp_pacer_now_us(void)
 }
 
 /**
- * @description: 初始化 RTP pacer 状态。
+ * @brief 初始化 RTP 统计状态。
  * @param pacer 每个客户端独立持有的 pacer 状态。
  */
 void rtpPacerInit(RtpPacer *pacer)
 {
-    if (!pacer)
+    if (!pacer) {
+        LOG_ERROR("Failed to initialize RTP pacer: pacer is null");
         return;
+    }
     memset(pacer, 0, sizeof(*pacer));
 }
 
 /**
- * @description: 设置 RTP pacer 目标发送码率。
+ * @brief 设置报告中的目标码率，变化时开启新的统计窗口。
  * @param pacer 每个客户端独立持有的 pacer 状态。
  * @param rate_bps 目标发送码率，单位 bit/s，<=0 表示关闭 pacing。
  */
 void rtpPacerSetRate(RtpPacer *pacer, int rate_bps)
 {
-    uint64_t next_send_ts_us = 0;
-
     if (!pacer)
     {
+        LOG_ERROR("Failed to set RTP pacing rate: pacer is null");
         return;
     }
 
-    next_send_ts_us = pacer->next_send_ts_us;
     if (rate_bps <= 0)
     {
         pacer->rate_bps = 0;
         memset(&pacer->stats, 0, sizeof(pacer->stats));
-        pacer->next_send_ts_us = 0;
         pacer->stats.rate_bps = 0;
         return;
     }
 
-    /*
-     * 码率变化时不重置 next_send_ts_us。
-     * 如果直接用当前时间重新起步，下一包可能绕过旧时间基准立即发送，反而制造一次突发。
-     * 统计窗口需要清空，保证 getRtpRate/getPacer 看到的是当前开关和当前 rate 下的数据。
-     */
     if (pacer->rate_bps != rate_bps)
         memset(&pacer->stats, 0, sizeof(pacer->stats));
     pacer->rate_bps = rate_bps;
-    pacer->next_send_ts_us = next_send_ts_us;
     pacer->stats.rate_bps = rate_bps;
 }
 
 /**
- * @description: 更新 RTP pacer 100ms 发送统计窗口。
+ * @brief 更新 RTP 窗口统计，按实际经过时间计算码率。
  * @param pacer 每个客户端独立持有的 pacer 状态。
- * @param packet_bytes 本次 RTP 包字节数。
- * @param sleep_us 本次发送前实际等待的微秒数。
- * @param packet_interval_us 按当前 pacing rate 计算出的本包发送间隔。
- * @param send_ts_us 本次实际发送前的时间戳。
+ * @param packet_bytes 本次传输接受的字节数，TCP 路径包含交织头。
+ * @param send_ts_us 本次提交成功后的单调时钟读数，单位微秒。
  */
 static void rtp_pacer_update_stats(RtpPacer *pacer,
                                    uint32_t packet_bytes,
-                                   uint32_t sleep_us,
-                                   uint32_t packet_interval_us,
                                    uint64_t send_ts_us)
 {
     uint64_t elapsed_us = 0;
     uint64_t window_bps = 0;
 
-    if (!pacer)
+    if (!pacer) {
+        LOG_ERROR("Failed to record RTP packet statistics: pacer is null");
         return;
+    }
 
     if (pacer->stats.window_start_ts_us == 0)
         pacer->stats.window_start_ts_us = send_ts_us;
@@ -94,8 +88,8 @@ static void rtp_pacer_update_stats(RtpPacer *pacer,
     if (elapsed_us >= RTP_PACER_STATS_WINDOW_US)
     {
         /*
-         * 完成窗口用真实 elapsed_us 计算，而不是固定除以 100ms。
-         * 这样可以判断 9Mbps 峰值到底是窗口统计偏差，还是 pacer 确实放出了更多字节。
+         * 窗口由到达的包触发滚动，阈值为 100 ms，实际跨度可更长。
+         * 用已过的微秒数折算 bit/s，再开始记录当前包所属的新窗口。
          */
         if (elapsed_us > 0)
         {
@@ -120,14 +114,7 @@ static void rtp_pacer_update_stats(RtpPacer *pacer,
     pacer->stats.rate_bps = pacer->rate_bps;
     pacer->stats.packet_count++;
     pacer->stats.byte_count += packet_bytes;
-    if (sleep_us > 0)
-    {
-        pacer->stats.sleep_count++;
-        pacer->stats.total_sleep_us += sleep_us;
-    }
     pacer->stats.last_packet_bytes = packet_bytes;
-    pacer->stats.last_sleep_us = sleep_us;
-    pacer->stats.last_interval_us = packet_interval_us;
     pacer->stats.last_send_ts_us = send_ts_us;
     pacer->stats.window_bytes += packet_bytes;
     pacer->stats.window_packets++;
@@ -140,95 +127,20 @@ static void rtp_pacer_update_stats(RtpPacer *pacer,
 }
 
 /**
- * @description: 在发送一个 RTP 包前按目标码率等待，削平大帧分片突发。
- * @param pacer 每个客户端独立持有的 pacer 状态。
- * @param packet_bytes 本次 RTP 包的网络侧字节数，包含 RTP 头和 payload。
+ * @brief 记录传输层已接受的 RTP 包。
+ * @note TCP 口径是发送队列接受，UDP 口径是套接字发送返回。当前统计路径不调度发包时刻。
  */
-void rtpPacerBeforeSend(RtpPacer *pacer, uint32_t packet_bytes)
+void rtpPacerRecordPacket(RtpPacer *pacer, uint32_t packet_bytes)
 {
-    uint64_t now_us = 0;
-    uint64_t sleep_us = 0;
-    uint64_t packet_interval_us = 0;
-    uint32_t actual_sleep_us = 0;
-
-    if (!pacer || packet_bytes == 0)
-        return;
-
-    now_us = rtp_pacer_now_us();
-    if (pacer->rate_bps <= 0)
-    {
-        /*
-         * pacer 关闭时不做发送等待，但仍统计 RTP 包窗口码率。
-         * 这样可以和 pacer 开启后的 100ms 峰值直接对比。
-         */
-        rtp_pacer_update_stats(pacer, packet_bytes, 0, 0, now_us);
-        return;
-    }
-
-    if (pacer->next_send_ts_us == 0)
-    {
-        pacer->next_send_ts_us = now_us;
-        pacer->stats.reset_count++;
-        pacer->stats.last_reset_reason = 1; /* 首包或 pacer 被重新打开。 */
-        pacer->stats.last_reset_lag_us = 0;
-        pacer->stats.last_reset_now_us = now_us;
-        pacer->stats.last_reset_next_send_ts_us = now_us;
-        pacer->stats.last_reset_window_bytes = pacer->stats.window_bytes;
-        pacer->stats.last_reset_window_packets = pacer->stats.window_packets;
-    }
-    else if (pacer->next_send_ts_us + RTP_PACER_MAX_SLEEP_US < now_us)
-    {
-        /*
-         * 发送线程已经明显落后于计划时间，继续追旧时间没有意义。
-         * 这里重置时间基准，并记录原因，用于排查是否因为重置导致瞬时突发。
-         */
-        pacer->stats.last_reset_lag_us = now_us - pacer->next_send_ts_us;
-        pacer->stats.last_reset_now_us = now_us;
-        pacer->stats.last_reset_next_send_ts_us = pacer->next_send_ts_us;
-        pacer->stats.last_reset_window_bytes = pacer->stats.window_bytes;
-        pacer->stats.last_reset_window_packets = pacer->stats.window_packets;
-        pacer->next_send_ts_us = now_us;
-        pacer->stats.reset_count++;
-        pacer->stats.last_reset_reason = 2; /* 落后超过保护阈值。 */
-    }
-
-    if (pacer->next_send_ts_us > now_us)
-    {
-        sleep_us = pacer->next_send_ts_us - now_us;
-        if (sleep_us > RTP_PACER_MAX_SLEEP_US)
-            sleep_us = RTP_PACER_MAX_SLEEP_US;
-        actual_sleep_us = (uint32_t)sleep_us;
-        usleep((useconds_t)sleep_us); /* 当前实现依赖系统 sleep 调度，后续可替换为令牌桶。 */
-        now_us = rtp_pacer_now_us();
-        if (pacer->next_send_ts_us < now_us)
-            pacer->next_send_ts_us = now_us;
-    }
-
-    /*
-     * 按“本包字节数 * 8 / 目标 bit/s”推进下一包发送时间。
-     * +rate_bps-1 用于向上取整，避免小包间隔被截断为 0。
-     */
-    packet_interval_us = ((uint64_t)packet_bytes * 8ULL * 1000000ULL +
-                          (uint64_t)pacer->rate_bps - 1ULL) /
-                         (uint64_t)pacer->rate_bps;
-    if (packet_interval_us == 0)
-        packet_interval_us = 1;
-    pacer->next_send_ts_us += packet_interval_us;
-    rtp_pacer_update_stats(pacer,
-                           packet_bytes,
-                           actual_sleep_us,
-                           (uint32_t)packet_interval_us,
-                           now_us);
+    rtp_pacer_update_stats(pacer, packet_bytes, rtp_pacer_now_us());
 }
 
-/**
- * @description: 读取 RTP pacer 调试统计快照。
- * @param pacer 每个客户端独立持有的 pacer 状态。
- * @param stats 输出 pacer 调试统计快照。
- */
-void rtpPacerGetStats(RtpPacer *pacer, RtpPacerStats *stats)
+/** @brief 复制客户端的 RTP 发送统计快照。 */
+void rtpPacerGetStats(const RtpPacer *pacer, RtpPacerStats *stats)
 {
-    if (!pacer || !stats)
+    if (!pacer || !stats) {
+        LOG_ERROR("Failed to read RTP pacing statistics: pacer or output is null");
         return;
+    }
     *stats = pacer->stats;
 }

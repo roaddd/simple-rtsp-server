@@ -30,21 +30,55 @@ protected:
     }
 };
 
-/** @brief 发送完整的控制请求，在两秒内收齐 RTSP 响应头。 */
-inline std::string request(SocketFd fd, const std::string &message) {
+/**
+ * @brief 注册测试用的视频流，可附带 PLAY 通知回调。
+ * @param path 媒体流 URL 路径。
+ * @param callback 首次 PLAY 的通知回调，可为空。
+ * @param userdata 回调使用的测试上下文。
+ * @return 注册完成的流句柄，失败时返回 nullptr。
+ */
+inline RtspStream *registerVideoStream(const char *path, RtspStreamPlayCallback callback = nullptr,
+                                       void *userdata = nullptr) {
+    RtspStreamConfig config = RTSP_STREAM_CONFIG_INIT;
+    config.stream_path = path;
+    config.video_codec = VIDEO_H264;
+    config.on_play = callback;
+    config.userdata = userdata;
+    return rtspRegisterStream(&config);
+}
+
+/** @brief 发送测试请求的全部字节，连接写入失败时返回 false。 */
+inline bool sendBytes(SocketFd fd, const std::string &message) {
     size_t sent = 0;
     while (sent < message.size()) {
         int count = send(fd, message.data() + sent, static_cast<int>(message.size() - sent), 0);
         if (count <= 0) {
-            return {};
+            return false;
         }
         sent += static_cast<size_t>(count);
     }
+    return true;
+}
 
+/**
+ * @brief 在两秒内读取到指定数量的 RTSP 头部结束空行。
+ * @param fd 客户端的控制连接。
+ * @param expected 预期的响应头数量。连续读取多个响应时用于无正文的响应测试。
+ * @return 返回已读取的全部字节，可能包含同一次读取带来的正文。超时或连接失败返回空字符串。
+ * @note 带正文的用例应依据 Content-Length 补齐并验证正文。
+ */
+inline std::string readResponses(SocketFd fd, size_t expected = 1) {
     using Clock = std::chrono::steady_clock;
     auto deadline = Clock::now() + std::chrono::seconds(2);
     std::string response;
-    while (response.find("\r\n\r\n") == std::string::npos) {
+    size_t offset = 0;
+    while (expected != 0) {
+        size_t end = response.find("\r\n\r\n", offset);
+        if (end != std::string::npos) {
+            offset = end + 4;
+            --expected;
+            continue;
+        }
         auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now());
         if (remaining.count() <= 0 || waitReadable(fd, remaining) <= 0) {
             return {};
@@ -59,7 +93,17 @@ inline std::string request(SocketFd fd, const std::string &message) {
     return response;
 }
 
-/** @brief 协商视频传输，返回供 PLAY 和 TEARDOWN 使用的会话标识。 */
+/** @brief 发送完整的控制请求，在两秒内收齐 RTSP 响应头。 */
+inline std::string request(SocketFd fd, const std::string &message) {
+    return sendBytes(fd, message) ? readResponses(fd) : std::string();
+}
+
+/**
+ * @brief 对 track0 发送首次 SETUP，从 200 OK 的 Session 头提取会话标识。
+ * @param url 整条流的 RTSP URL，函数拼接视频轨道后缀。
+ * @param transport 请求中声明的 Transport 值。
+ * @return 可供后续音频 SETUP、PLAY 或 TEARDOWN 使用的会话标识，失败返回空字符串。
+ */
 inline std::string setupVideo(SocketFd fd, const std::string &url, const std::string &transport) {
     auto response = request(fd, "SETUP " + url + "/track0 RTSP/1.0\r\nCSeq: 1\r\nTransport: " +
                             transport + "\r\n\r\n");

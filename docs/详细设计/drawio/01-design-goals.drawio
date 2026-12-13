@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mxfile host="drawio" version="26.0.0">
+  <diagram id="01-design-goals" name="设计目标">
+    <mxGraphModel grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1340" pageHeight="650" math="0" shadow="0" background="#FFFFFF">
+      <root>
+        <mxCell id="0"/>
+        <mxCell id="1" parent="0"/>
+        <mxCell id="2" value="&lt;b&gt;设计目标&lt;/b&gt;" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;fontColor=#223750;text;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;fontSize=34;fontColor=#172D4C;" vertex="1" parent="1">
+          <mxGeometry x="50" y="38" width="1240" height="49" as="geometry"/>
+        </mxCell>
+        <mxCell id="3" value="将已编码的媒体交付给多个观看端，并让宿主明确知道服务和连接处在什么状态。" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;fontColor=#223750;text;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;fontSize=17;fontColor=#516783;" vertex="1" parent="1">
+          <mxGeometry x="51" y="94" width="1238" height="34" as="geometry"/>
+        </mxCell>
+        <mxCell id="4" value="&lt;span style=&quot;font-size:19px&quot;&gt;&lt;b&gt;组件职责清晰&lt;/b&gt;&lt;/span&gt;&lt;br&gt;&lt;span style=&quot;font-size:15px&quot;&gt;宿主采集、编码和管理媒体来源&lt;br&gt;组件处理 RTSP、RTP 与 RTCP&lt;/span&gt;" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;fontColor=#223750;rounded=1;arcSize=12;align=left;verticalAlign=middle;spacingLeft=16;spacingRight=12;fontSize=16;fillColor=#DAE8FC;strokeColor=#6C8EBF;fontColor=#172D4C;strokeWidth=1.3;" vertex="1" parent="1">
+          <mxGeometry x="50" y="160" width="400" height="145" as="geometry"/>
+        </mxCell>
+        <mxCell id="5" value="&lt;span style=&quot;font-size:19px&quot;&gt;&lt;b&gt;启动成功可确认&lt;/b&gt;&lt;/span&gt;&lt;br&gt;&lt;span style=&quot;font-size:15px&quot;&gt;完成绑定、监听及必需线程创建&lt;br&gt;才让异步启动接口返回成功&lt;/span&gt;" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;fontColor=#223750;rounded=1;arcSize=12;align=left;verticalAlign=middle;spacingLeft=16;spacingRight=12;fontSize=16;fillColor=#DAE8FC;strokeColor=#6C8EBF;fontColor=#172D4C;strokeWidth=1.3;" vertex="1" parent="1">
+          <mxGeometry x="470" y="160" width="400" height="145" as="geometry"/>
+        </mxCell>
+        <mxCell id="6" value="&lt;span style=&quot;font-size:19px&quot;&gt;&lt;b&gt;停止完成可保证&lt;/b&gt;&lt;/span&gt;&lt;br&gt;&lt;span style=&quot;font-size:15px&quot;&gt;返回前收回连接并等待库线程退出&lt;br&gt;保留注册流，支持同端口重启&lt;/span&gt;" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;fontColor=#223750;rounded=1;arcSize=12;align=left;verticalAlign=middle;spacingLeft=16;spacingRight=12;fontSize=16;fillColor=#DAE8FC;strokeColor=#6C8EBF;fontColor=#172D4C;strokeWidth=1.3;" vertex="1" parent="1">
+          <mxGeometry x="890" y="160" width="400" height="145" as="geometry"/>
+        </mxCell>
+        <mxCell id="7" value="&lt;span style=&quot;font-size:19px&quot;&gt;&lt;b&gt;慢客户端隔离&lt;/b&gt;&lt;/span&gt;&lt;br&gt;&lt;span style=&quot;font-size:15px&quot;&gt;TCP 用有界队列隔离续写等待&lt;br&gt;UDP 用非阻塞发包限制提交等待&lt;/span&gt;" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;fontColor=#223750;rounded=1;arcSize=12;align=left;verticalAlign=middle;spacingLeft=16;spacingRight=12;fontSize=16;fillColor=#D5E8D4;strokeColor=#82B366;fontColor=#1D3A27;strokeWidth=1.3;" vertex="1" parent="1">
+          <mxGeometry x="50" y="340" width="400" height="145" as="geometry"/>
+        </mxCell>
+        <mxCell id="8" value="&lt;span style=&quot;font-size:19px&quot;&gt;&lt;b&gt;会话与轨道可验证&lt;/b&gt;&lt;/span&gt;&lt;br&gt;&lt;span style=&quot;font-size:15px&quot;&gt;流路径、Session 和音视频轨道各自明确&lt;br&gt;覆盖 TCP 交织和 UDP 单播&lt;/span&gt;" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;fontColor=#223750;rounded=1;arcSize=12;align=left;verticalAlign=middle;spacingLeft=16;spacingRight=12;fontSize=16;fillColor=#D5E8D4;strokeColor=#82B366;fontColor=#1D3A27;strokeWidth=1.3;" vertex="1" parent="1">
+          <mxGeometry x="470" y="340" width="400" height="145" as="geometry"/>
+        </mxCell>
+        <mxCell id="9" value="&lt;span style=&quot;font-size:19px&quot;&gt;&lt;b&gt;状态可观测&lt;/b&gt;&lt;/span&gt;&lt;br&gt;&lt;span style=&quot;font-size:15px&quot;&gt;首次 PLAY 通知、RTCP RR 与发送统计&lt;br&gt;通过日志和 GTest 定位关键路径&lt;/span&gt;" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;fontColor=#223750;rounded=1;arcSize=12;align=left;verticalAlign=middle;spacingLeft=16;spacingRight=12;fontSize=16;fillColor=#D5E8D4;strokeColor=#82B366;fontColor=#1D3A27;strokeWidth=1.3;" vertex="1" parent="1">
+          <mxGeometry x="890" y="340" width="400" height="145" as="geometry"/>
+        </mxCell>
+        <mxCell id="10" value="适用场景：Gateway 主辅流和其他宿主提供实时编码帧，观看端按 URL 选择播放。" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;fontColor=#223750;text;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;fontSize=17;" vertex="1" parent="1">
+          <mxGeometry x="50" y="544" width="1210" height="36" as="geometry"/>
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

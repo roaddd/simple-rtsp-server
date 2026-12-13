@@ -32,12 +32,17 @@ add_executable(rtsp_server_test
     main.cpp
     lifecycle_test.cpp
     stream_registration_test.cpp
+    rtsp_control_test.cpp
+    null_arguments_test.cpp
+    rtp_packetization_test.cpp
     tcp_transport_test.cpp
     udp_transport_test.cpp
     play_notification_test.cpp
     socket_outbox_test.cpp
 )
 set_target_properties(rtsp_server_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+# 发送队列和空指针用例直接测试内部接口。
+target_include_directories(rtsp_server_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_compile_features(rtsp_server_test PRIVATE cxx_std_14)
 target_link_libraries(rtsp_server_test PRIVATE rtsp_server GTest::gtest)
 if(WIN32)

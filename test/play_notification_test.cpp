@@ -26,7 +26,11 @@ void observePlay(RtspStream *stream, void *userdata) {
 
 const char tcp_transport[] = "RTP/AVP/TCP;unicast;interleaved=0-1";
 
-/** @brief 同步测试线程与正在执行的回调。 */
+/**
+ * @brief 用独立回环连接同步测试线程和阻塞中的 PLAY 回调。
+ * @details 回调写入 'p' 表示已经进入，测试线程写回 'r' 允许它完成。
+ *          completed 只在回调收到 'r' 后置位。
+ */
 struct PlayGate {
     SocketFd fd = invalid_socket;
     std::atomic<int> completed{0};
@@ -45,7 +49,7 @@ void observeBlockedPlay(RtspStream *, void *userdata) {
 
 /** @brief 删除媒体流，返回前应等待该流的回调退出。 */
 void *deleteStream(void *opaque_stream) {
-    rtspDelStream(static_cast<RtspStream *>(opaque_stream));
+    rtspUnregisterStream(static_cast<RtspStream *>(opaque_stream));
     return nullptr;
 }
 
@@ -65,14 +69,17 @@ protected:
     Socket gate_writer;
 };
 
-/** @brief 首次 PLAY 只通知对应流一次，重复 PLAY 和未协商 PLAY 不触发通知。 */
+/**
+ * @brief 验证首次成功 PLAY 只通知被播放的流一次。
+ * @details 注册 main 和 sub，只在 sub 上播放。未经 SETUP 的 PLAY 应返回 455，
+ *          单独 SETUP 的通知计数应为 0，同一连接的两次 PLAY 均返回 200，
+ *          停服收齐在途回调后，main 的计数为 0、sub 的计数为 1。
+ */
 TEST_F(RtspPlayNotification, NotifiesOnlyThePlayingStreamOncePerViewer) {
-    auto main = rtspAddStreamWithPlayCallback("main", observePlay, &main_stream);
-    auto sub = rtspAddStreamWithPlayCallback("sub", observePlay, &sub_stream);
+    auto main = registerVideoStream("main", observePlay, &main_stream);
+    auto sub = registerVideoStream("sub", observePlay, &sub_stream);
     ASSERT_NE(nullptr, main);
     ASSERT_NE(nullptr, sub);
-    ASSERT_EQ(0, rtspStreamAddVideo(main, VIDEO_H264));
-    ASSERT_EQ(0, rtspStreamAddVideo(sub, VIDEO_H264));
     int port = findUnusedPort();
     ASSERT_GT(port, 0);
     ASSERT_EQ(0, startServer(port));
@@ -89,6 +96,7 @@ TEST_F(RtspPlayNotification, NotifiesOnlyThePlayingStreamOncePerViewer) {
 
     ASSERT_EQ(0U, sessionRequest(client.get(), url, session, "PLAY", 2).find("RTSP/1.0 200 OK\r\n"));
     ASSERT_EQ(0U, sessionRequest(client.get(), url, session, "PLAY", 3).find("RTSP/1.0 200 OK\r\n"));
+    // 停服等待握手线程和回调退出，再检查通知对应的流句柄及回调读到的观看数。
     rtspStopServer();
     EXPECT_EQ(0, main_stream.calls.load());
     EXPECT_EQ(1, sub_stream.calls.load());
@@ -96,11 +104,14 @@ TEST_F(RtspPlayNotification, NotifiesOnlyThePlayingStreamOncePerViewer) {
     EXPECT_EQ(sub, sub_stream.stream.load());
 }
 
-/** @brief 停止后可重启已注册流，重新注册同一路径时旧上下文不会被再次通知。 */
+/**
+ * @brief 验证按流绑定的回调在停服后保留，并随流注销清除。
+ * @details 前两轮重启复用同一流及原上下文。第三轮注销旧流，以相同路径和新上下文注册。
+ *          每轮 PLAY 后等待服务停止，再检查旧回调累计两次、新回调累计一次。
+ */
 TEST_F(RtspPlayNotification, RetainsTheCallbackOnRestartAndReleasesItOnDeletion) {
-    auto stream = rtspAddStreamWithPlayCallback("live", observePlay, &main_stream);
+    auto stream = registerVideoStream("live", observePlay, &main_stream);
     ASSERT_NE(nullptr, stream);
-    ASSERT_EQ(0, rtspStreamAddVideo(stream, VIDEO_H264));
     int port = findUnusedPort();
     ASSERT_GT(port, 0);
     auto url = "rtsp://127.0.0.1:" + std::to_string(port) + "/live";
@@ -108,10 +119,9 @@ TEST_F(RtspPlayNotification, RetainsTheCallbackOnRestartAndReleasesItOnDeletion)
     for (int iteration = 0; iteration < 3; ++iteration) {
         SCOPED_TRACE(iteration);
         if (iteration == 2) {
-            rtspDelStream(stream);
-            stream = rtspAddStreamWithPlayCallback("live", observePlay, &sub_stream);
+            rtspUnregisterStream(stream);
+            stream = registerVideoStream("live", observePlay, &sub_stream);
             ASSERT_NE(nullptr, stream);
-            ASSERT_EQ(0, rtspStreamAddVideo(stream, VIDEO_H264));
         }
         ASSERT_EQ(0, startServer(port));
         auto client = connectToLoopback(port);
@@ -126,7 +136,12 @@ TEST_F(RtspPlayNotification, RetainsTheCallbackOnRestartAndReleasesItOnDeletion)
     }
 }
 
-/** @brief 删除媒体流时，已派发的播放通知可以完成，随后才关闭客户端。 */
+/**
+ * @brief 验证注销流会等待已经进入的 PLAY 回调，再关闭观看连接。
+ * @details 先用独立回环连接确认回调已经发出 'p'，让回调等待 'r'。
+ *          此时启动注销线程，观察 RTSP 连接在 150 ms 窗口内保持打开。
+ *          发送 'r' 后等待注销退出，并确认回调完成且 RTSP 连接读到 EOF。
+ */
 TEST_F(RtspPlayNotification, StreamDeletionWaitsForAnInFlightCallback) {
     int gate_port = 0;
     auto gate_listener = listenOnUnusedPort(gate_port);
@@ -137,9 +152,8 @@ TEST_F(RtspPlayNotification, StreamDeletionWaitsForAnInFlightCallback) {
     ASSERT_TRUE(gate_writer.valid());
     play_gate.fd = gate_writer.get();
 
-    auto stream = rtspAddStreamWithPlayCallback("live", observeBlockedPlay, &play_gate);
+    auto stream = registerVideoStream("live", observeBlockedPlay, &play_gate);
     ASSERT_NE(nullptr, stream);
-    ASSERT_EQ(0, rtspStreamAddVideo(stream, VIDEO_H264));
     int port = findUnusedPort();
     ASSERT_GT(port, 0);
     ASSERT_EQ(0, startServer(port));
@@ -156,7 +170,7 @@ TEST_F(RtspPlayNotification, StreamDeletionWaitsForAnInFlightCallback) {
 
     pthread_t deleter;
     ASSERT_EQ(0, pthread_create(&deleter, nullptr, deleteStream, stream));
-    // 若删流提前返回，控制连接将提前出现 EOF；无论观察结果如何都先放行回调。
+    // 先记录控制连接是否提前关闭，再放行回调和等待注销线程，确保失败路径也能收尾。
     int early_close = waitReadable(client.get(), std::chrono::milliseconds(150));
     int released = send(gate_reader.get(), "r", 1, 0);
     int joined = pthread_join(deleter, nullptr);
