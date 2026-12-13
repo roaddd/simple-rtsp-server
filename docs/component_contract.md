@@ -7,7 +7,7 @@ open media files, enumerate directories, loop playback, capture or encode.
 
 - [设计需求](设计需求/README.md)
 - [详细设计](详细设计/README.md)
-- [性能指标](性能指标‘/README.md)
+- [性能指标](性能指标/README.md)
 - [测试工具](测试工具/README.md)
 - [性能优化报告](性能优化报告/README.md)
 

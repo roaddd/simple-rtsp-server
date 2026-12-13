@@ -1,199 +1,64 @@
 /**
  * @file rtsp_server_live.c
- * @brief 从示例 H.264 码流读取编码帧并发布为 RTSP 媒体流。
+ * @brief 从 H.264 Annex B 文件读取完整视频访问单元并发布为 RTSP 流。
  */
-#include "rtsp_server_api.h"
-#include "protocol/common.h"
+#include "h264_file_source.h"
 #include "platform/mthread.h"
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
+
 #define SERVER_IP   "0.0.0.0"
 #define SERVER_PORT 8554
 #define USER        "admin"
 #define PASSWORD    "123456"
 
-#define BUFFER 2 * 1024 * 1024
-#define H264_NAL_NIDR           1
-#define H264_NAL_PARTITION_A    2
-#define H264_NAL_IDR            5
-#define H264_NAL_SEI            6
-#define H264_NAL_SPS            7
-#define H264_NAL_PPS            8
-#define H264_NAL_AUD            9
-const char *file;
-int run_flag = 1;
-RtspStream *stream;
-static int startCode3(uint8_t *buffer, int len){
-    if(len < 3){
-        return 0;
-    }
-    if (buffer[0] == 0 && buffer[1] == 0 && buffer[2] == 1)
-        return 1;
-    else
-        return 0;
-}
-static int startCode4(uint8_t *buffer, int len){
-    if(len < 4){
-        return 0;
-    }
-    if (buffer[0] == 0 && buffer[1] == 0 && buffer[2] == 0 && buffer[3] == 1)
-        return 1;
-    else
-        return 0;
-}
-static int getStartCode(uint8_t *buffer, int len){
-    if(startCode3(buffer, len)){
-        return 3;
-    }
-    else if(startCode4(buffer, len)){
-        return 4;
-    }
-    return 0;
-}
-static uint8_t *findNextStartCode(uint8_t *buf, int len)
-{
-    int i;
-
-    if (len < 3)
-        return NULL;
-
-    for (i = 0; i < len - 3; ++i) {
-        if (getStartCode(buf, len))
-            return buf;
-
-        ++buf;
-    }
-
-    if (startCode3(buf, len))
-        return buf;
-
-    return NULL;
-}
-static int getFrameFromH264File(FILE *fp, uint8_t *frame, int size)
-{
-    int r_size, frame_size;
-    uint8_t *next_start_code;
-
-    if (fp == NULL)
-        return -1;
-    r_size = fread(frame, 1, size, fp);
-    if(!getStartCode(frame, r_size)){
-        return -1;
-    }
-    next_start_code = findNextStartCode(frame + 3, r_size - 3);
-    if (!next_start_code) {
-        fseek(fp, 0, SEEK_SET);
-        frame_size = r_size;
-    } else {
-        frame_size = (next_start_code - frame);
-        fseek(fp, frame_size - r_size, SEEK_CUR);
-    }
-    return frame_size;
-}
-int h264_new_access_unit(uint8_t *buffer, int len){
-    int start_code = getStartCode(buffer, len);
-    if(len < (start_code + 2)){
-        return 0;
-    }
-    int nal_type = buffer[start_code] & 0x1f;
-    if(H264_NAL_AUD == nal_type || H264_NAL_SPS == nal_type || H264_NAL_PPS == nal_type || H264_NAL_SEI == nal_type || (14 <= nal_type && nal_type <= 18))
-        return 1;
-    
-    if(H264_NAL_NIDR == nal_type || H264_NAL_PARTITION_A == nal_type || H264_NAL_IDR == nal_type){
-        return (buffer[start_code + 1] & 0x80) ? 1 : 0; // first_mb_in_slice
-    }
-    
-    return 0;
-}
-void *sendDataThd(void *arg){
-    FILE *fp = fopen(file, "rb");
-    if(fp == NULL){
-        printf("file not exist\n");
-        exit(0);
-    }
-    uint8_t *frame= (uint8_t*)malloc(BUFFER);
-    if(frame == NULL){
-        printf("malloc error\n");
-        exit(0);
-    }
-    int frame_size = 0;
-    int fps = 25;
-    int start_code;
-    int type;
-    int ret;
-    while (run_flag == 1) {
-        start_code = 0;
-        frame_size = getFrameFromH264File(fp, frame, BUFFER);
-        if (frame_size < 0) {
-            printf("read over\n");
-            break;
-        }
-        
-        start_code = getStartCode(frame, frame_size);
-        type = frame[start_code] & 0x1f;
-        if(type == 5 || type == 1){
-            if(h264_new_access_unit(frame, frame_size)){
-                m_sleep(1000 / fps);
-            }
-        }
-        {
-            RtspMediaFrame rtsp_frame = { frame, frame_size, getTimeMs() * 1000ULL };
-            ret = rtspStreamSendVideoFrame(stream, &rtsp_frame);
-        }
-        if(ret < 0){
-            printf("rtspStreamSendVideoFrame error\n");
-        }
-    }
-    if(frame){
-        free(frame);
-    }
-    return NULL;
-}
 /**
  * @brief 初始化模块、注册 H.264 轨道并运行示例服务。
  * @param argc 参数数量。
- * @param argv 命令行参数，首个业务参数指定是否开启鉴权。
- * @return 正常退出返回 0，初始化失败返回负值。
+ * @param argv 鉴权开关和 H.264 Annex B 文件路径。
+ * @return 服务正常退出时返回成功，初始化或启动失败时返回失败。
  */
-int main(int argc, char *argv[])
-{
-    if(argc < 3){
-        printf("./rtsp_server_live auth(0-not authentication; 1-authentication) file_path(h264: ../mp4path/test.h264)\n");
-        return -1;
+int main(int argc, char *argv[]) {
+    if (argc < 3) {
+        fprintf(stderr, "Usage: %s <auth:0|1> <h264-file>\n", argv[0]);
+        return EXIT_FAILURE;
     }
-    int auth = atoi(argv[1]);
-    file = argv[2];
-    int ret = rtspModuleInit();
-    if(ret < 0){
-        printf("rtspModuleInit error\n");
-        return -1;
+
+    H264FileSource video;
+    if (h264FileSourceOpen(&video, argv[2]) < 0) return EXIT_FAILURE;
+    if (rtspModuleInit() < 0) {
+        h264FileSourceClose(&video);
+        return EXIT_FAILURE;
     }
-    /* 一次性注册流路径及其轨道，客户端开始握手时即可读取完整配置。 */
+
     RtspStreamConfig stream_config = RTSP_STREAM_CONFIG_INIT;
     stream_config.stream_path = "live";
     stream_config.video_codec = VIDEO_H264;
-    stream = rtspRegisterStream(&stream_config);
-    if (stream == NULL) {
-        fprintf(stderr, "rtspRegisterStream failed\n");
+    stream_config.on_play = h264FileSourceOnPlay;
+    stream_config.userdata = &video;
+    video.stream = rtspRegisterStream(&stream_config);
+    if (video.stream == NULL) {
         rtspModuleDel();
-        return -1;
+        h264FileSourceClose(&video);
+        return EXIT_FAILURE;
     }
+
+    mthread_t video_thread;
+    if (mthread_create(&video_thread, NULL, h264FileSourceSend, &video) != 0) {
+        fprintf(stderr, "Failed to start the H.264 producer\n");
+        rtspModuleDel();
+        h264FileSourceClose(&video);
+        return EXIT_FAILURE;
+    }
+
     printf("rtsp://%s:%d/live\n", SERVER_IP, SERVER_PORT);
-    mthread_t tid;
-    ret = mthread_create(&tid, NULL, sendDataThd, NULL);
-    if(ret < 0){
-        printf("sendDataThd mthread_create()\n");
-        return -1;
-    }
-    mthread_detach(tid);
-    ret = rtspStartServer(auth, SERVER_IP, SERVER_PORT, USER, PASSWORD);
-    if(ret < 0){
-        printf("rtspStartServer error\n");
-    }
-    run_flag = 0;
-    rtspStopServer();
-    rtspUnregisterStream(stream);
+    int result = rtspStartServer(atoi(argv[1]), SERVER_IP, SERVER_PORT, USER, PASSWORD);
+
+    /* 等待送帧线程及 PLAY 回调退出后，再释放文件和回调上下文。 */
+    atomic_store_explicit(&video.stopping, true, memory_order_relaxed);
+    mthread_join(video_thread, NULL);
     rtspModuleDel();
-    return 0;
+    h264FileSourceClose(&video);
+    return result < 0 ? EXIT_FAILURE : EXIT_SUCCESS;
 }

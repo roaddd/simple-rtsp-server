@@ -8,20 +8,22 @@ RTCP 反馈，以及 Windows/select 和 Linux/epoll。
 采集、编码、读取文件均由上层媒体生产者负责。
 
 ```sh
-cmake -S . -B build/native -DCMAKE_BUILD_TYPE=Release \
-  -DRTSP_LOGGER_LIBRARY=/绝对路径/liblogger.a
-cmake --build build/native -j
+sh ./build/build.sh native
 ```
 
-Windows 增加 `-G "MinGW Makefiles"`，并使用匹配编译器及头文件的 logger 库。
+本机构建默认编译 `common-logger` 源码。也可设置 `RTSP_LOGGER_LIBRARY`，指定匹配本机架构的库。
+Windows 使用 MinGW 时可设置 `CMAKE_GENERATOR="MinGW Makefiles"`。
 只有可选的 `DEVICE_LIVE=ON` 设备采集示例需要 FFmpeg，核心不依赖 FFmpeg。
 
 默认示例由应用读取原始码流，再发布到 `/live`：
 
 ```sh
-./rtsp_server_live 0 ./mp4path/test.h264
-./rtsp_server_live_av 0 ./mp4path/test.h264 ./mp4path/test.aac
+./build/host-build/rtsp_server_live 0 ./mp4path/test.h264
+./build/host-build/rtsp_server_live_av 0 ./mp4path/test.h264 ./mp4path/test.aac
 ```
+
+文件示例按 25 fps 提交完整 H.264 访问单元。收到新连接的首次 PLAY 后，
+视频线程在下一个发送节拍从带 SPS/PPS 的 IDR 继续，PTS 仍每帧递增 40 ms。
 
 `rtspStartServerAsync()` 在监听成功后返回，线程由库管理；`rtspStopServer()` 等待
 工作线程退出并清理客户端。每个 TCP 客户端有独立、有上限的非阻塞发送队列，

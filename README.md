@@ -11,21 +11,25 @@ stream identifiers, with no filesystem lookup or file-playback mode. Capture,
 encoding and media-file reading belong to the producer application.
 
 ```sh
-cmake -S . -B build/native -DCMAKE_BUILD_TYPE=Release \
-  -DRTSP_LOGGER_LIBRARY=/absolute/path/to/liblogger.a
-cmake --build build/native -j
+sh ./build/build.sh native
 ```
 
-On Windows use `-G "MinGW Makefiles"` and a matching Windows logger library.
+Native builds compile `common-logger` from source by default. Set
+`RTSP_LOGGER_LIBRARY` to use a prebuilt library for the host architecture.
+On Windows with MinGW, set `CMAKE_GENERATOR="MinGW Makefiles"`.
 The optional `DEVICE_LIVE=ON` producer example requires FFmpeg; the server core
 and default live examples do not.
 
 Live producer examples publish `/live`:
 
 ```sh
-./rtsp_server_live 0 ./mp4path/test.h264
-./rtsp_server_live_av 0 ./mp4path/test.h264 ./mp4path/test.aac
+./build/host-build/rtsp_server_live 0 ./mp4path/test.h264
+./build/host-build/rtsp_server_live_av 0 ./mp4path/test.h264 ./mp4path/test.aac
 ```
+
+The file examples submit complete H.264 access units at 25 fps. Each first
+PLAY requests an IDR with SPS/PPS on the next video tick. The PTS advances
+by 40 ms per submitted picture across restarts and file loops.
 
 The library owns server threads. `rtspStartServerAsync()` confirms successful
 listening before returning; `rtspStopServer()` joins workers and clears clients.

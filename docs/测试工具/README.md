@@ -1,6 +1,6 @@
 # RTSP 测试工具
 
-本机使用 GTest 验证协议和资源行为。Gateway 用 FFmpeg 做实际解码验证和多轮拉流。长时间并发、服务端资源计量及板端停机测量需要另行采样。 [测试覆盖](../../test/README.md) · [性能指标](../性能指标‘/README.md)
+本机使用 GTest 验证协议和资源行为。Gateway 用 FFmpeg 做实际解码验证和多轮拉流。长时间并发、服务端资源计量及板端停机测量需要另行采样。 [测试覆盖](../../test/README.md) · [性能指标](../性能指标/README.md)
 
 ## 本机 GTest
 
@@ -10,7 +10,7 @@
 sh ./build/build.sh test
 ```
 
-也可执行 `sh ./build/build.sh`，选 `4` 编译并根据提示运行，选 `5` 运行已编译的测试。脚本直接输出逐项结果，终端颜色由 `GTEST_COLOR` 控制。测试使用仓库中的 GoogleTest 压缩包和本机日志适配器，编译器无需与 RK3568 上的预编译 logger 匹配。 [构建脚本](../../build/build.sh) · [测试构建](../../test/CMakeLists.txt)
+也可执行 `sh ./build/build.sh`，选 `4` 编译并根据提示运行，选 `5` 运行已编译的测试。脚本直接输出逐项结果和分级 RTSP 日志。测试用本机编译器构建 GoogleTest 和 `common-logger`，也可配置匹配本机的 logger 库。终端颜色可通过 `GTEST_COLOR` 和 `LOGGER_COLOR` 控制。 [构建脚本](../../build/build.sh) · [测试构建](../../test/README.md)
 
 需要筛选测试和导出报告时，可从仓库根目录直接运行已编译的程序。Windows 使用 `rtsp_server_test.exe`。
 
@@ -28,14 +28,43 @@ sh ./build/build.sh test
 
 ## FFmpeg 解码验证与 Gateway 首帧采样
 
-先启动提供有效编码帧的示例或 Gateway。使用客户端能访问的 IP、监听端口和流路径。以下以同机运行的 Gateway 子码流为例，可将 `tcp` 改为 `udp` 后再独立执行一轮。
+### 同时查看解码画面
+
+在有图形桌面的客户端运行 FFplay，将地址换成实际服务地址。FFplay 使用 FFmpeg 库解码并显示画面。
 
 ```sh
-timeout 15s ffmpeg -hide_banner -loglevel info -rtsp_transport tcp \
-  -i rtsp://127.0.0.1:8554/live_sub -map 0:v:0 -an -frames:v 1 -f null -
+ffplay -rtsp_transport tcp rtsp://127.0.0.1:8554/live
 ```
 
-成功标准为 FFmpeg 完成一帧视频输出并正常退出。需要多轮采样时，在 `RKMediaGateway` 仓库根目录运行已有脚本。日志路径按现场实际输出替换，可省略 `--gateway-log`。
+如需用同一个 FFmpeg 进程解码和显示，可先用 `ffmpeg -devices` 确认支持 SDL2，再将输出接到 SDL2 窗口。
+
+```sh
+ffmpeg -nostdin -hide_banner -allowed_media_types video -rtsp_transport tcp \
+  -i rtsp://127.0.0.1:8554/live -map 0:v:0 -an -t 15 -f sdl2 'RTSP live'
+```
+
+SDL2 命令只显示视频。如需同时听音频，使用 FFplay。性能采样仍使用 `-f null -`，
+这样测量口径只包含拉流和解码。独立运行 FFplay 时会增加一个观看连接，计入并发数。
+
+### 解码首帧采样
+
+先启动 `rtsp_server_live_av`。在安装了 Python 3 和 FFmpeg 的客户端运行 [首帧采样脚本](rtsp_first_frame_benchmark.py)。
+以下命令从仓库根目录执行，默认对 `/live` 串行采样，TCP 和 UDP 各跑 30 轮。
+
+```sh
+python3 "docs/测试工具/rtsp_first_frame_benchmark.py"
+```
+
+在另一台电脑上跑时，用 `--url` 指定服务实际地址。可用 `--transport tcp` 或 `--transport udp` 单独测一种传输，
+用 `--rounds` 修改轮数。默认单轮超时 15 秒，可用 `--timeout-sec` 调整。
+
+每轮只协商视频，解出一帧并退出后才计为成功。计时包含 FFmpeg 进程启动、RTSP 握手、等待首帧、视频解码和进程退出。
+脚本输出每轮结果、成功率、超时数、其他失败数及有效样本的 P50/P95。有任一轮失败时，脚本返回非零状态。
+
+### Gateway 首帧与服务端打点
+
+需要同时采集 Gateway 服务端日志时，在 `RKMediaGateway` 仓库根目录运行已有脚本。
+日志路径按现场实际输出替换，可省略 `--gateway-log`。
 
 ```sh
 python3 test/rtsp/rtsp_e2e_benchmark.py \
@@ -50,7 +79,7 @@ python3 test/rtsp/rtsp_e2e_benchmark.py \
 - 当前脚本使用阻塞的 `stderr.readline()`，静默时可能超过单轮超时。批量采样可先由外层 `timeout` 限制总时长。若要保证单轮退出，应改为可超时的日志读取，并以单调时钟计时。
 - 脚本最后返回 `0`，自动判定要读取 `failed_rounds` 和有效样本数。Gateway 日志按流路径筛选，当前缺少和并发客户端逐轮对应的连接标识，因此应在串行拉流场景采集这项指标。
 
-工具源码为 `RKMediaGateway/test/rtsp/rtsp_e2e_benchmark.py`。客户端指标和 `detect_to_send_us` 的定义见[性能指标](../性能指标‘/README.md)。
+工具源码为 `RKMediaGateway/test/rtsp/rtsp_e2e_benchmark.py`。客户端指标和 `detect_to_send_us` 的定义见[性能指标](../性能指标/README.md)。
 
 ## RK3568 联调采样
 

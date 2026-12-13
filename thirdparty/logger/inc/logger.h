@@ -14,6 +14,13 @@ typedef enum {
 
 void log_set_level(LogLevel level);
 LogLevel log_get_level(void);
+
+/**
+ * @description: 设置日志写入后是否立即刷新输出流。
+ * @param enabled 非 0 表示每条日志立即刷新，0 表示使用默认缓冲策略。
+ */
+void log_set_immediate_flush(int enabled);
+
 void log_write(LogLevel level, const char *file, const char *func, int line, const char *fmt, ...);
 
 #define LOG_DEBUG(fmt, ...) log_write(LOG_LEVEL_DEBUG, __FILE__, __func__, __LINE__, fmt, ##__VA_ARGS__)

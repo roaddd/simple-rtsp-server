@@ -8,8 +8,11 @@ sh ./build/build.sh
 
 选择 `4` 编译 GTest 测试程序，编译成功后可以选择立即执行。回到菜单后可以选 `5`
 运行已编译的测试。脚本直接显示 GoogleTest 的逐项结果和汇总，并通过 `timeout` 设置 30 秒时限。
-在支持颜色的终端中通过项显示为绿色，失败项显示为红色。重定向输出时默认使用纯文本，
-也可设置 `GTEST_COLOR=yes` 或 `GTEST_COLOR=no` 指定颜色模式。
+在支持颜色的终端中，GoogleTest 通过项显示为绿色，失败项显示为红色。
+RTSP 日志使用公共 logger，DEBUG、INFO、WARN、ERROR 分别显示为青色、绿色、黄色、红色。
+脚本为标准输出和标准错误分别探测终端。重定向时默认使用纯文本。
+可用 `GTEST_COLOR=yes` 或 `GTEST_COLOR=no` 同时开启或关闭颜色，
+也可用 `LOGGER_COLOR=yes` 或 `LOGGER_COLOR=no` 单独控制 RTSP 日志颜色。
 也可使用命令行直接编译并运行：
 
 ```sh
@@ -17,20 +20,23 @@ sh ./build/build.sh test
 ```
 
 测试使用本机编译器，构建目录为 `build/test-build`。配置完成后，可以在该目录手动执行
-`cmake --build . --target rtsp_server_test` 编译测试，再执行 `./rtsp_server_test` 查看逐项结果
+`cmake --build . --target rtsp_server_test` 编译测试，再执行 `LOGGER_OUTPUT=stderr ./rtsp_server_test` 查看逐项结果
 （Windows 下运行 `./rtsp_server_test.exe`）。需要 CTest 汇总和失败日志时，可用 `ctest --output-on-failure`。
 
 测试使用 GoogleTest 和本机 TCP 回环连接，无需摄像头、MPP、ALSA、FFmpeg 或开发板。
 RTSP 回归通过公开接口执行，发送队列用例直接调用队列接口。
 
-`build.sh test` 和菜单选项 `4` 默认用当前编译器构建测试日志适配器。
-适配器的日志前缀只显示源码文件名、函数名和行号。
+`build.sh test` 和菜单选项 `4` 默认在项目的父目录和再上一层目录中查找 `common-logger`，
+并构建本机 logger。如果仓库在其他位置，可用 `RTSP_LOGGER_SOURCE_DIR` 指定绝对路径。
+构建脚本和 CTest 将日志输出到标准错误，
+带时间和日志级别。源位置只显示文件名、函数名和行号。
 仓库的 `thirdparty/logger/lib/liblogger.so` 是 RK3568 的 AArch64 库。
 如果旧构建目录曾选中它，重新执行测试构建即可更新缓存。
-如需使用真实 logger，可通过环境变量 `RTSP_LOGGER_LIBRARY` 指定与当前编译器匹配的库；库路径请使用绝对路径。
+也可通过环境变量 `RTSP_LOGGER_LIBRARY` 指定与当前编译器匹配的现成库。
+使用绝对路径，并按该库的配置控制输出位置和颜色。
 
 ```sh
-cmake -S . -B build/tests -DBUILD_TESTING=ON -DRTSP_LOGGER_LIBRARY=
+cmake -S . -B build/tests -DBUILD_TESTING=ON -DRTSP_LOGGER_SOURCE_DIR=/path/to/common-logger
 cmake --build build/tests --target rtsp_server_test -j
 ctest --test-dir build/tests --verbose
 ```

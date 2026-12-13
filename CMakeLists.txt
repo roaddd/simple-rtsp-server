@@ -3,7 +3,9 @@ cmake_minimum_required(VERSION 3.10)
 project (RTSPSERVER)
 
 option(BUILD_TESTING "Build RTSP public-interface regression tests" OFF)
+option(RTSP_USE_LOGGER_SOURCE "Build common-logger with the current toolchain" OFF)
 set(RTSP_LOGGER_LIBRARY "" CACHE FILEPATH "Logger library built for the selected toolchain")
+set(RTSP_LOGGER_SOURCE_DIR "" CACHE PATH "Path to the common-logger repository")
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
@@ -53,9 +55,24 @@ target_include_directories(rtsp_server
         ${PROJECT_SOURCE_DIR}/3rdparty
         ${PROJECT_SOURCE_DIR}/thirdparty/logger/inc
 )
-# 测试默认编译本机日志适配器，避免链接仓库内的 RK3568 预编译库。
-if(BUILD_TESTING AND NOT RTSP_LOGGER_LIBRARY)
-    target_sources(rtsp_server PRIVATE test/test_logger.c)
+# 本机构建和测试可从公共 logger 仓库编译，也可使用调用方指定的库。
+if((BUILD_TESTING OR RTSP_USE_LOGGER_SOURCE) AND NOT RTSP_LOGGER_LIBRARY)
+    set(rtsp_logger_source_dir "${RTSP_LOGGER_SOURCE_DIR}")
+    if(NOT rtsp_logger_source_dir)
+        # 兼容直接检出的仓库，以及放在外层工作目录中的 fork。
+        foreach(candidate IN ITEMS "${PROJECT_SOURCE_DIR}/../common-logger" "${PROJECT_SOURCE_DIR}/../../common-logger")
+            if(EXISTS "${candidate}/src/logger.c")
+                set(rtsp_logger_source_dir "${candidate}")
+                break()
+            endif()
+        endforeach()
+    endif()
+    if(NOT EXISTS "${rtsp_logger_source_dir}/CMakeLists.txt" OR NOT EXISTS "${rtsp_logger_source_dir}/src/logger.c")
+        message(FATAL_ERROR "Native logger required. Set RTSP_LOGGER_SOURCE_DIR to the common-logger checkout or RTSP_LOGGER_LIBRARY to a matching native library.")
+    endif()
+    add_subdirectory("${rtsp_logger_source_dir}" "${CMAKE_BINARY_DIR}/_deps/common-logger-build" EXCLUDE_FROM_ALL)
+    set_target_properties(logger_static PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    target_link_libraries(rtsp_server logger_static)
 else()
     if(NOT RTSP_LOGGER_LIBRARY)
         find_library(RTSP_DEFAULT_LOGGER_LIBRARY NAMES logger
@@ -75,11 +92,11 @@ elseif(UNIX)
     target_link_libraries(rtsp_server pthread)
 endif()
 
-add_executable(rtsp_server_live ./example/rtsp_server_live.c)
+add_executable(rtsp_server_live ./example/rtsp_server_live.c ./example/h264_file_source.c)
 target_include_directories(rtsp_server_live PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(rtsp_server_live rtsp_server)
 
-add_executable(rtsp_server_live_av ./example/rtsp_server_live_av.c)
+add_executable(rtsp_server_live_av ./example/rtsp_server_live_av.c ./example/h264_file_source.c)
 target_include_directories(rtsp_server_live_av PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(rtsp_server_live_av rtsp_server)
 
@@ -102,7 +119,7 @@ if(DEVICE_LIVE)
     target_link_libraries(rtsp_server_live_device rtsp_server avutil avformat avcodec swscale swresample avdevice)
 endif()
 
-# 内置测试日志适配器的产物仅供回归测试使用。
+# 直接集成本机 logger 的构建产物仅供回归测试使用。
 if(NOT BUILD_TESTING OR RTSP_LOGGER_LIBRARY)
     install(TARGETS rtsp_server
         LIBRARY DESTINATION lib

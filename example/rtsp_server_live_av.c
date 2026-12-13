@@ -1,156 +1,23 @@
 /**
  * @file rtsp_server_live_av.c
- * @brief 从示例 H.264 和 AAC 码流读取编码帧并发布为同一条 RTSP 流。
+ * @brief 从 H.264 和 AAC 文件供帧，并发布到同一条 RTSP 流。
  */
-#include "rtsp_server_api.h"
+#include "h264_file_source.h"
 #include "protocol/common.h"
 #include "platform/mthread.h"
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
 #define SERVER_IP   "0.0.0.0"
 #define SERVER_PORT 8554
 #define USER        "admin"
 #define PASSWORD    "123456"
 
-#define BUFFER 2 * 1024 * 1024
-#define H264_NAL_NIDR           1
-#define H264_NAL_PARTITION_A    2
-#define H264_NAL_IDR            5
-#define H264_NAL_SEI            6
-#define H264_NAL_SPS            7
-#define H264_NAL_PPS            8
-#define H264_NAL_AUD            9
-const char *file;
-const char *file_audio;
-int run_flag = 1;
-RtspStream *stream;
-static int startCode3(uint8_t *buffer, int len){
-    if(len < 3){
-        return 0;
-    }
-    if (buffer[0] == 0 && buffer[1] == 0 && buffer[2] == 1)
-        return 1;
-    else
-        return 0;
-}
-static int startCode4(uint8_t *buffer, int len){
-    if(len < 4){
-        return 0;
-    }
-    if (buffer[0] == 0 && buffer[1] == 0 && buffer[2] == 0 && buffer[3] == 1)
-        return 1;
-    else
-        return 0;
-}
-static int getStartCode(uint8_t *buffer, int len){
-    if(startCode3(buffer, len)){
-        return 3;
-    }
-    else if(startCode4(buffer, len)){
-        return 4;
-    }
-    return 0;
-}
-static uint8_t *findNextStartCode(uint8_t *buf, int len)
-{
-    int i;
+#define ADTS_HEADER_SIZE 7U /* ADTS 的基础头部长度，不含 CRC。 */
+#define AAC_SEND_PERIOD_MS 23 /* 44.1 kHz AAC-LC 示例的近似送帧间隔。 */
 
-    if (len < 3)
-        return NULL;
-
-    for (i = 0; i < len - 3; ++i) {
-        if (getStartCode(buf, len))
-            return buf;
-
-        ++buf;
-    }
-
-    if (startCode3(buf, len))
-        return buf;
-
-    return NULL;
-}
-static int getFrameFromH264File(FILE *fp, uint8_t *frame, int size)
-{
-    int r_size, frame_size;
-    uint8_t *next_start_code;
-
-    if (fp == NULL)
-        return -1;
-    r_size = fread(frame, 1, size, fp);
-    if(!getStartCode(frame, r_size)){
-        return -1;
-    }
-    next_start_code = findNextStartCode(frame + 3, r_size - 3);
-    if (!next_start_code) {
-        fseek(fp, 0, SEEK_SET);
-        frame_size = r_size;
-    } else {
-        frame_size = (next_start_code - frame);
-        fseek(fp, frame_size - r_size, SEEK_CUR);
-    }
-    return frame_size;
-}
-int h264_new_access_unit(uint8_t *buffer, int len){
-    int start_code = getStartCode(buffer, len);
-    if(len < (start_code + 2)){
-        return 0;
-    }
-    int nal_type = buffer[start_code] & 0x1f;
-    if(H264_NAL_AUD == nal_type || H264_NAL_SPS == nal_type || H264_NAL_PPS == nal_type || H264_NAL_SEI == nal_type || (14 <= nal_type && nal_type <= 18))
-        return 1;
-    
-    if(H264_NAL_NIDR == nal_type || H264_NAL_PARTITION_A == nal_type || H264_NAL_IDR == nal_type){
-        return (buffer[start_code + 1] & 0x80) ? 1 : 0; // first_mb_in_slice
-    }
-    
-    return 0;
-}
-void *sendVideoDataThd(void *arg){
-    FILE *fp = fopen(file, "rb");
-    if(fp == NULL){
-        printf("file not exist\n");
-        exit(0);
-    }
-    uint8_t *frame= (uint8_t*)malloc(BUFFER);
-    if(frame == NULL){
-        printf("malloc error\n");
-        exit(0);
-    }
-    int frame_size = 0;
-    int fps = 25;
-    int start_code;
-    int type;
-    int ret;
-    while (run_flag == 1) {
-        start_code = 0;
-        frame_size = getFrameFromH264File(fp, frame, BUFFER);
-        if (frame_size < 0) {
-            printf("read over\n");
-            break;
-        }
-        
-        start_code = getStartCode(frame, frame_size);
-        type = frame[start_code] & 0x1f;
-        if(type == 5 || type == 1){
-            if(h264_new_access_unit(frame, frame_size)){
-                m_sleep(1000 / fps);
-            }
-        }
-        {
-            RtspMediaFrame rtsp_frame = { frame, frame_size, getTimeMs() * 1000ULL };
-            ret = rtspStreamSendVideoFrame(stream, &rtsp_frame);
-        }
-        if(ret < 0){
-            printf("rtspStreamSendVideoFrame error\n");
-        }
-    }
-    if(frame){
-        free(frame);
-    }
-    return NULL;
-}
 typedef struct adts_header_info_st {
     // fixed
     unsigned int syncword;
@@ -170,21 +37,6 @@ typedef struct adts_header_info_st {
     unsigned int adts_buffer_fullness;
     unsigned int number_of_raw_data_block_in_frame;
 }adts_header_info;
-static const int sampling_frequencies[] = {
-    96000, // 0x0
-    88200, // 0x1
-    64000, // 0x2
-    48000, // 0x3
-    44100, // 0x4
-    32000, // 0x5
-    24000, // 0x6
-    22050, // 0x7
-    16000, // 0x8
-    12000, // 0x9
-    11025, // 0xa
-    8000   // 0xb
-           // 0xc d e f
-};
 static int parseAdtsHeader(uint8_t *in, int len, adts_header_info *res){
     memset(res, 0, sizeof(*res));
     if(len < 7){
@@ -216,65 +68,88 @@ static int parseAdtsHeader(uint8_t *in, int len, adts_header_info *res){
     }
     return 0;
 }
-void *sendAudioDataThd(void *arg){
-    FILE *fp = fopen(file_audio, "rb");
-    if(fp == NULL){
-        printf("file not exist\n");
-        exit(0);
-    }
+
+typedef struct {
+    FILE *file;
+    RtspStream *stream;
+    atomic_bool stopping;
+} AacFileSource;
+
+/**
+ * @brief 循环读取 AAC 文件并提交去掉 ADTS 头的音频访问单元。
+ * @param arg 调用方保留至线程结束的音频来源。
+ * @return 线程结束时返回 NULL。
+ */
+static void *sendAudioDataThd(void *arg) {
+    AacFileSource *source = arg;
     uint8_t frame[4 * 1024];
-    int sample = 44100;
-    int ret;
-    while (run_flag == 1) {
-        int ret = fread(frame, 1, 7, fp);
-        if (ret < 7){
-            // printf("read over\n");
-            fseek(fp, 0, SEEK_SET);
-            continue;
+
+    while (!atomic_load_explicit(&source->stopping, memory_order_relaxed)) {
+        size_t header_bytes = fread(frame, 1, ADTS_HEADER_SIZE, source->file);
+        if (header_bytes == 0 && feof(source->file)) {
+            if (fseek(source->file, 0, SEEK_SET) != 0) {
+                fprintf(stderr, "Failed to rewind the AAC input\n");
+                break;
+            }
+            header_bytes = fread(frame, 1, ADTS_HEADER_SIZE, source->file);
         }
         adts_header_info header;
-        if(parseAdtsHeader(frame, ret, &header)){
-            printf("ParseAdtsHeader error\n");
+        if (header_bytes != ADTS_HEADER_SIZE || parseAdtsHeader(frame, (int)header_bytes, &header) != 0) {
+            fprintf(stderr, "Failed to read the AAC ADTS header\n");
             break;
         }
-        sample = sampling_frequencies[header.sampling_frequency_index];
-        ret = fread(frame + 7, 1, header.aac_frame_length - 7, fp);
-        if (ret < (header.aac_frame_length - 7)) {
-            printf("read aac frame error\n");
+
+        /* ADTS CRC 属于传输头，读取后从交给库的 AAC 负载中剔除。 */
+        size_t crc_bytes = header.protection_absent ? 0U : 2U;
+        size_t adts_size = ADTS_HEADER_SIZE + crc_bytes;
+        if (header.aac_frame_length <= adts_size ||
+            header.aac_frame_length - adts_size > sizeof(frame)) {
+            fprintf(stderr, "Invalid AAC access unit size\n");
             break;
         }
-        {
-            RtspMediaFrame rtsp_frame = { frame + 7, (int)header.aac_frame_length - 7, getTimeMs() * 1000ULL };
-            ret = rtspStreamSendAudioFrame(stream, &rtsp_frame);
+        size_t payload_size = header.aac_frame_length - adts_size;
+        if (fread(frame, 1, crc_bytes, source->file) != crc_bytes ||
+            fread(frame, 1, payload_size, source->file) != payload_size) {
+            fprintf(stderr, "Failed to read the AAC access unit\n");
+            break;
         }
-        if(ret < 0){
-            printf("rtspStreamSendAudioFrame error\n");
+
+        RtspMediaFrame media = {frame, (int)payload_size, getTimeMs() * 1000ULL};
+        if (rtspStreamSendAudioFrame(source->stream, &media) < 0) {
+            fprintf(stderr, "Failed to submit the AAC access unit\n");
+            break;
         }
-        m_sleep(23);
+        m_sleep(AAC_SEND_PERIOD_MS);
     }
     return NULL;
 }
+
 /**
- * @brief 注册完整的音视频流，启动送帧线程及示例服务。
+ * @brief 注册 H.264/AAC 轨道，再启动两个媒体生产线程和 RTSP 服务。
  * @param argc 参数数量。
- * @param argv 命令行参数，首个业务参数指定是否开启鉴权。
- * @return 正常退出返回 0，初始化失败返回负值。
+ * @param argv 鉴权开关、H.264 Annex B 文件路径和 AAC ADTS 文件路径。
+ * @return 服务正常退出时返回成功，初始化或启动失败时返回失败。
  */
-int main(int argc, char *argv[])
-{
-    if(argc < 4){
-        printf("./rtsp_server_live auth(0-not authentication; 1-authentication) file_path(h264: ../mp4path/test.h264) file_path(aac: ../mp4path/test.aac)\n");
-        return -1;
+int main(int argc, char *argv[]) {
+    if (argc < 4) {
+        fprintf(stderr, "Usage: %s <auth:0|1> <h264-file> <aac-file>\n", argv[0]);
+        return EXIT_FAILURE;
     }
-    int auth = atoi(argv[1]);
-    file = argv[2];
-    file_audio = argv[3];
-    int ret = rtspModuleInit();
-    if(ret < 0){
-        printf("rtspModuleInit error\n");
-        return -1;
+
+    H264FileSource video;
+    if (h264FileSourceOpen(&video, argv[2]) < 0) return EXIT_FAILURE;
+    AacFileSource audio = {0};
+    atomic_init(&audio.stopping, false);
+    audio.file = fopen(argv[3], "rb");
+    if (audio.file == NULL) {
+        fprintf(stderr, "Failed to open the AAC input\n");
+        h264FileSourceClose(&video);
+        return EXIT_FAILURE;
     }
-    /* 一次性注册流路径及其轨道，客户端开始握手时即可读取完整配置。 */
+
+    int result = EXIT_FAILURE;
+    if (rtspModuleInit() < 0) goto close_inputs;
+
     RtspStreamConfig stream_config = RTSP_STREAM_CONFIG_INIT;
     stream_config.stream_path = "live";
     stream_config.video_codec = VIDEO_H264;
@@ -282,35 +157,38 @@ int main(int argc, char *argv[])
     stream_config.audio.profile = 1;
     stream_config.audio.sample_rate = 44100;
     stream_config.audio.channels = 2;
-    stream = rtspRegisterStream(&stream_config);
-    if (stream == NULL) {
-        fprintf(stderr, "rtspRegisterStream failed\n");
-        rtspModuleDel();
-        return -1;
+    stream_config.on_play = h264FileSourceOnPlay;
+    stream_config.userdata = &video;
+    video.stream = rtspRegisterStream(&stream_config);
+    if (video.stream == NULL) goto close_module;
+    audio.stream = video.stream;
+
+    mthread_t video_thread;
+    if (mthread_create(&video_thread, NULL, h264FileSourceSend, &video) != 0) {
+        fprintf(stderr, "Failed to start the H.264 producer\n");
+        goto close_module;
     }
+    mthread_t audio_thread;
+    if (mthread_create(&audio_thread, NULL, sendAudioDataThd, &audio) != 0) {
+        fprintf(stderr, "Failed to start the AAC producer\n");
+        goto stop_video;
+    }
+
     printf("rtsp://%s:%d/live\n", SERVER_IP, SERVER_PORT);
-    mthread_t tid_v;
-    ret = mthread_create(&tid_v, NULL, sendVideoDataThd, NULL);
-    if(ret < 0){
-        printf("sendVideoDataThd mthread_create()\n");
-        return -1;
+    if (rtspStartServer(atoi(argv[1]), SERVER_IP, SERVER_PORT, USER, PASSWORD) == 0) {
+        result = EXIT_SUCCESS;
     }
-    mthread_detach(tid_v);
-    mthread_t tid_a;
-    ret = mthread_create(&tid_a, NULL, sendAudioDataThd, NULL);
-    if(ret < 0){
-        printf("sendAudioDataThd mthread_create()\n");
-        return -1;
-    }
-    mthread_detach(tid_a);
-    // Need sendVideoDataThd and sendAudioDataThd to achieve audio and video synchronization. This is just a test and have not implemented audio and video synchronization
-    ret = rtspStartServer(auth, SERVER_IP, SERVER_PORT, USER, PASSWORD);
-    if(ret < 0){
-        printf("rtspStartServer error\n");
-    }
-    run_flag = 0;
-    rtspStopServer();
-    rtspUnregisterStream(stream);
+
+    atomic_store_explicit(&audio.stopping, true, memory_order_relaxed);
+    mthread_join(audio_thread, NULL);
+stop_video:
+    atomic_store_explicit(&video.stopping, true, memory_order_relaxed);
+    mthread_join(video_thread, NULL);
+close_module:
+    /* 等待在途 PLAY 回调退出后再关闭文件并释放回调上下文。 */
     rtspModuleDel();
-    return 0;
+close_inputs:
+    fclose(audio.file);
+    h264FileSourceClose(&video);
+    return result;
 }
