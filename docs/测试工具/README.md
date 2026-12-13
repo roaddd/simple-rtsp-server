@@ -75,6 +75,28 @@ sh "docs/测试工具/rtsp_concurrent_playback.sh"
 脚本检查每路 FFmpeg 的退出状态、解码帧数、结束标记、输出时长和错误日志。
 输出达到 59 秒即满足时长要求，为末帧时间戳留出余量。25 fps 的示例码流预期每路约 1500 帧。四路全部通过时，脚本返回 0。
 
+### TCP 慢客户端隔离
+
+保持 `rtsp_server_live_av` 运行，并保留服务端日志。在 Ubuntu 上从仓库根目录执行 [慢客户端测试脚本](rtsp_slow_client_playback.sh)。
+
+```sh
+sh "docs/测试工具/rtsp_slow_client_playback.sh"
+```
+
+在有图形桌面的会话中，可以让同一个正常客户端输出 SDL2 窗口并记录解码进度。此模式需要 FFmpeg 支持 SDL2。
+
+```sh
+sh "docs/测试工具/rtsp_slow_client_playback.sh" --display
+```
+
+脚本默认连接 `rtsp://127.0.0.1:8554/live`。可在命令末尾传入另一个 RTSP 地址。
+脚本确认第一个 TCP 客户端已经解码后暂停它，使它保持连接但停止读取。另一个 TCP 客户端持续解码视频 150 秒。
+两路进度和错误日志按次保存在运行目录下的 `rtsp-slow-client-results/`。
+
+脚本的 `正常端 PASS` 表示 FFmpeg 正常退出、解码输出至少 149 秒并且错误日志为空。
+同时在服务端日志看到 `reason=send queue limit exceeded`，才确认已验证队列超限后的慢端隔离。
+查看画面时也可以观察服务端打印这条日志前后，正常画面是否持续播放。脚本结束时会清理其启动的客户端。
+
 ### Gateway 首帧与服务端打点
 
 需要同时采集 Gateway 服务端日志时，在 `RKMediaGateway` 仓库根目录运行已有脚本。
